@@ -1,0 +1,92 @@
+name: Build Ratchet HCE Android ARM64
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-arm64:
+    name: Android ARM64 (static UCI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run source checks and build the WASI engine
+        run: |
+          bun run typecheck
+          bun run lint
+          bun run format:check
+          bun run check:lines
+          bun run build:wasm
+          bun run test
+          bun tools/citations.ts
+
+      - name: Install Android NDK, WABT, SIMDe and QEMU
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsimde-dev qemu-user
+
+          NDK_VER=28.2.13676358
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VER" > /dev/null
+          echo "$ANDROID_HOME/ndk/$NDK_VER/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+          WABT_VER=1.0.42
+          WABT_SHA=84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131
+          curl -fsSL "https://github.com/WebAssembly/wabt/releases/download/${WABT_VER}/wabt-${WABT_VER}-linux-x64.tar.gz" \
+            -o "$RUNNER_TEMP/wabt.tar.gz"
+          printf '%s  %s\n' "$WABT_SHA" "$RUNNER_TEMP/wabt.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/wabt.tar.gz" -C "$RUNNER_TEMP"
+
+          mkdir -p "$RUNNER_TEMP/simde"
+          cp -r /usr/include/simde "$RUNNER_TEMP/simde/"
+
+      - name: Build and verify Android ARM64 executable
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          WABT="$RUNNER_TEMP/wabt-1.0.42"
+          output=$(bun tools/package.ts \
+            --wabt "$WABT" \
+            --simde "$RUNNER_TEMP/simde" \
+            --native android-arm64)
+
+          printf '%s\n' "$output"
+          package_dir=$(printf '%s\n' "$output" | head -n 1)
+          package_name=$(basename "$package_dir")
+          binary="$package_dir/$package_name-android-arm64"
+
+          test -s "$binary"
+          file "$binary"
+          readelf -h "$binary" | grep -Eq 'Machine:.*AArch64'
+          if readelf -l "$binary" | grep -q 'INTERP'; then
+            echo "Android executable unexpectedly requires a dynamic interpreter." >&2
+            exit 1
+          fi
+
+          echo "package_name=$package_name" >> "$GITHUB_OUTPUT"
+          echo "Android ARM64 binary passed the package script's QEMU node-signature check."
+
+      - name: Upload Android ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ratchet-HCE-Android-ARM64
+          path: dist/${{ steps.package.outputs.package_name }}/
+          if-no-files-found: error
+          retention-days: 30
