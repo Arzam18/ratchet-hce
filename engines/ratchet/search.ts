@@ -850,6 +850,15 @@ function updateHistories(best: i32, depth: i32, bonusDepth: i32, p: i32, quiets:
   pvLen[p] = max(n, p + 1);
 }
 
+/** records only `m` at `p` without copying a child PV row (when ZWS fails high without a PV re-search) */
+@inline function setPvMove(p: i32, m: i32): void {
+  if (isDefined(SHADOW)) {
+    if (shadowActive()) return;
+  }
+  pvTable[p * MAX_PLY + p] = m;
+  pvLen[p] = p + 1;
+}
+
 /**
  * The history update at a node that ends below beta with the quiet best move `best`, which raised alpha:
  * HIST_ALPHA_BONUS of 1024 of the cut's bonus to it and of the malus to every other quiet tried, under
@@ -967,6 +976,13 @@ function raiseHistories(best: i32, depth: i32, p: i32, quiets: i32): void {
 
 export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
   const p = ply;
+  const pvNode = beta - alpha > 1;
+  // clear pvLen[p] before horizon UPCOMING_REP can raise alpha to beta - 1 (making qsearch non-PV)
+  if (pvNode) {
+    if (isDefined(SHADOW)) {
+      if (!shadowActive()) pvLen[p] = p;
+    } else pvLen[p] = p;
+  }
   if (budget < PLY) {
     // UPCOMING_REP 2: the horizon node takes the raise too, before its quiescence search (Stockfish e4f8a4fa search).
     // Feature: Upcoming_Repetition_Detection.
@@ -981,12 +997,6 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
   }
   const ttDepth = max(1, min(255, budget >> TT_DEPTH_SHIFT));
   let d = max(1, budget >> 8);
-  const pvNode = beta - alpha > 1;
-  if (pvNode) {
-    if (isDefined(SHADOW)) {
-      if (!shadowActive()) pvLen[p] = p;
-    } else pvLen[p] = p;
-  }
   let nodeStart: u64 = 0;
   if (isDefined(STATS)) nodeStart = nodeCount;
   if (isDefined(SHADOW)) {
@@ -1964,7 +1974,8 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
           statSet(X_BEST_ORD + p, statGet(X_STAGE_QUIETS + p));
         }
         if (pvNode) {
-          updatePv(p, m);
+          if (v < beta || (played == 1 && beta - alpha > 1)) updatePv(p, m);
+          else setPvMove(p, m);
           if (p == 0) rootRaise = v;
         }
         if (v >= beta) {
@@ -2412,7 +2423,8 @@ function searchRoot(alpha: i32, beta: i32, budget: i32): i32 {
       best = v;
       if (v > alpha) {
         bestMove = m;
-        updatePv(0, m);
+        if (v < beta || (played == 1 && beta - alpha > 1)) updatePv(0, m);
+        else setPvMove(0, m);
         rootRaise = v;
         if (v >= beta) {
           ssFailHigh[0]++;
