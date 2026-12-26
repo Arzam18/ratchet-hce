@@ -39,6 +39,27 @@ function isWhole(branch: number): boolean {
   );
 }
 
+/** detects whether a build scaled both MG and EG halves on this position (auto-handles new whole-scale branches) */
+function detectWhole(
+  branch: number,
+  mg: number,
+  eg: number,
+  scale: number,
+  phase: number,
+  mop: number,
+  evalW: number,
+): boolean {
+  if (scale === 256 || phase <= 0 || phase >= PHASE_MAX || mop !== 0) return isWhole(branch);
+  const egScl = Math.trunc((eg * scale) / 256);
+  const mgScl = Math.trunc((mg * scale) / 256);
+  const vEgOnly = Math.trunc((mg * phase + egScl * (PHASE_MAX - phase)) / PHASE_MAX);
+  const vWhole = Math.trunc((mgScl * phase + egScl * (PHASE_MAX - phase)) / PHASE_MAX);
+  const errEg = Math.abs(vEgOnly - evalW);
+  const errWh = Math.abs(vWhole - evalW);
+  if (errWh !== errEg) return errWh < errEg;
+  return isWhole(branch);
+}
+
 function isSpecial(branch: number): boolean {
   return branch === slots.B_DRAWN || branch === slots.B_KPK || branch === slots.B_KNNKP || branch === slots.B_KBNK;
 }
@@ -84,6 +105,7 @@ function defaultProbeDir(): string {
 const FLAG_PASSER = 1;
 const FLAG_NOQ_ROOKS = 2;
 const FLAG_END_1WING = 4;
+const FLAG_Q1 = 8;
 
 /** computes board-level diagnostic tags (passers, queenless rook endgame, one-wing endgame) and piece count */
 function boardTags(board: Uint8Array): { count: number; flags: number } {
@@ -166,6 +188,7 @@ function boardTags(board: Uint8Array): { count: number; flags: number } {
   const qsSide = (pawnFiles & 0x0f) !== 0;
   const ksSide = (pawnFiles & 0xf0) !== 0;
   if (count <= 14 && pawnFiles !== 0 && qsSide !== ksSide) flags |= FLAG_END_1WING;
+  if (wQ > 0 !== bQ > 0) flags |= FLAG_Q1;
   return { count, flags };
 }
 
@@ -232,18 +255,24 @@ async function main(): Promise<void> {
     cand.setBoard(board, side, 0, -1, 0, 1);
     const bU = base.evaluateUnits();
     const cU = cand.evaluateUnits();
-    bEv[i] = (side ? -bU : bU) / bUnits;
-    cEv[i] = (side ? -cU : cU) / cUnits;
+    const bW = side ? -bU : bU;
+    const cW = side ? -cU : cU;
+    bEv[i] = bW / bUnits;
+    cEv[i] = cW / cUnits;
 
     const bBranch = wB(slots.E_BRANCH);
     const cBranch = wC(slots.E_BRANCH);
     const bPhase = wB(slots.E_PHASE);
     const cPhase = wC(slots.E_PHASE);
-    const bScale = wB(slots.E_SCALE) / 256;
-    const cScale = wC(slots.E_SCALE) / 256;
-    const bMgF = isSpecial(bBranch) ? 0 : (isWhole(bBranch) ? bScale : 1) * (bPhase / PHASE_MAX);
+    const bScaleI = wB(slots.E_SCALE);
+    const cScaleI = wC(slots.E_SCALE);
+    const bScale = bScaleI / 256;
+    const cScale = cScaleI / 256;
+    const bWhole = detectWhole(bBranch, wB(slots.E_MG), wB(slots.E_EG), bScaleI, bPhase, wB(slots.E_MOP), bW);
+    const cWhole = detectWhole(cBranch, wC(slots.E_MG), wC(slots.E_EG), cScaleI, cPhase, wC(slots.E_MOP), cW);
+    const bMgF = isSpecial(bBranch) ? 0 : (bWhole ? bScale : 1) * (bPhase / PHASE_MAX);
     const bEgF = isSpecial(bBranch) ? 0 : bScale * ((PHASE_MAX - bPhase) / PHASE_MAX);
-    const cMgF = isSpecial(cBranch) ? 0 : (isWhole(cBranch) ? cScale : 1) * (cPhase / PHASE_MAX);
+    const cMgF = isSpecial(cBranch) ? 0 : (cWhole ? cScale : 1) * (cPhase / PHASE_MAX);
     const cEgF = isSpecial(cBranch) ? 0 : cScale * ((PHASE_MAX - cPhase) / PHASE_MAX);
 
     for (let s = 0; s < slots.E_SUB_COUNT; s++) {
@@ -325,6 +354,7 @@ async function main(): Promise<void> {
     ["net8k:high_ks", sel((i) => okNet(i) && highKs[i] === 1), tNet],
     ["net8k:noq_rooks", sel((i) => okNet(i) && (bFlags[i] & FLAG_NOQ_ROOKS) !== 0), tNet],
     ["net8k:end_1wing", sel((i) => okNet(i) && (bFlags[i] & FLAG_END_1WING) !== 0), tNet],
+    ["net8k:q1", sel((i) => okNet(i) && (bFlags[i] & FLAG_Q1) !== 0), tNet],
   ];
 
   const warnings: string[] = [];
@@ -375,8 +405,10 @@ async function main(): Promise<void> {
     ["hce8k:rfp_veto", idxHceVeto, tHce],
     ["net8k:rfp_veto", idxNetVeto, tNet],
   ];
-  console.log("\nSubsystem isolation & cancellation audit (subsystems with mean |dSub| >= 0.5 cp):");
-  console.log("  sub        slice              dTotal  dSubOnly  dRestOnly  |bSub|->|cSub|  mean|dSub|");
+  console.log("\nSubsystem isolation, cancellation & NULL-shrink audit (subsystems with mean |dSub| >= 0.5 cp):");
+  console.log(
+    "  sub        slice              dTotal  dSubOnly  dRestOnly  alpha   vsNull  |bSub|->|cSub|  mean|dSub|",
+  );
   let shownSubs = 0;
   for (let s = 0; s < slots.E_SUB_COUNT; s++) {
     let meanMove = 0;
@@ -386,10 +418,29 @@ async function main(): Promise<void> {
     shownSubs++;
     for (const [label, idx, tgt] of isoSlices) {
       if (idx.length === 0) continue;
+      let sumB = 0;
+      let sumC = 0;
+      let sumB2 = 0;
+      let sumC2 = 0;
+      for (let j = 0; j < idx.length; j++) {
+        const i = idx[j];
+        const bs = bSub[s][i];
+        const cs = cSub[s][i];
+        sumB += bs;
+        sumC += cs;
+        sumB2 += bs * bs;
+        sumC2 += cs * cs;
+      }
+      const n = idx.length;
+      const stdB = Math.sqrt(Math.max(0, sumB2 / n - (sumB / n) ** 2));
+      const stdC = Math.sqrt(Math.max(0, sumC2 / n - (sumC / n) ** 2));
+      const alpha = stdB > 1e-6 ? stdC / stdB : 1;
+
       let bM = 0;
       let cM = 0;
       let sM = 0;
       let rM = 0;
+      let nM = 0;
       let bAbs = 0;
       let cAbs = 0;
       let dAbs = 0;
@@ -397,21 +448,30 @@ async function main(): Promise<void> {
         const i = idx[j];
         const y = tgt[i];
         const dSub = cSub[s][i] - bSub[s][i];
+        const nullEv = bEv[i] + (alpha - 1) * bSub[s][i];
         bM += (sigK(bEv[i], K) - y) ** 2;
         cM += (sigK(cEv[i], K) - y) ** 2;
         sM += (sigK(bEv[i] + dSub, K) - y) ** 2;
         rM += (sigK(cEv[i] - dSub, K) - y) ** 2;
+        nM += (sigK(nullEv, K) - y) ** 2;
         bAbs += Math.abs(bSub[s][i]);
         cAbs += Math.abs(cSub[s][i]);
         dAbs += Math.abs(dSub);
       }
-      const dTot = ((cM - bM) / idx.length) * 1e5;
-      const dSubOnly = ((sM - bM) / idx.length) * 1e5;
-      const dRestOnly = ((rM - bM) / idx.length) * 1e5;
+      const dTot = ((cM - bM) / n) * 1e5;
+      const dSubOnly = ((sM - bM) / n) * 1e5;
+      const dRestOnly = ((rM - bM) / n) * 1e5;
+      const vsNull = ((sM - nM) / n) * 1e5;
       const cross = dSubOnly + dRestOnly - dTot;
       const cancel = cross >= 6 && Math.max(dSubOnly, dRestOnly) >= 2;
       const vetoRegr = (label === "hce8k:rfp_veto" || label === "net8k:rfp_veto") && dSubOnly > 10;
-      const tags = `${cancel ? ` [CANCEL +${cross.toFixed(1)}]` : ""}${vetoRegr ? " [VETO-REGR]" : ""}`;
+      const shrinkOnly = alpha < 0.98 && dSubOnly < -0.5 && vsNull > 0.5;
+      const shrinkRegr = !shrinkOnly && alpha < 0.96 && vsNull > 2.0;
+      const tags =
+        `${cancel ? ` [CANCEL +${cross.toFixed(1)}]` : ""}` +
+        `${vetoRegr ? " [VETO-REGR]" : ""}` +
+        `${shrinkOnly ? ` [SHRINK-ONLY +${vsNull.toFixed(1)}]` : ""}` +
+        `${shrinkRegr ? ` [SHRINK-REGR +${vsNull.toFixed(1)}]` : ""}`;
       if (cancel) {
         warnings.push(
           `${SUB_NAMES[s]} on ${label}: collinear cancellation +${cross.toFixed(1)} ` +
@@ -421,13 +481,19 @@ async function main(): Promise<void> {
       if (vetoRegr) {
         warnings.push(`${SUB_NAMES[s]} on ${label}: dSubOnly +${dSubOnly.toFixed(1)} x1e-5`);
       }
+      if (shrinkOnly || shrinkRegr) {
+        warnings.push(
+          `${SUB_NAMES[s]} on ${label}: variance shrink alpha=${alpha.toFixed(3)} loses to NULL-shrink by ` +
+            `+${vsNull.toFixed(1)} x1e-5 (dSub=${dSubOnly.toFixed(1)})`,
+        );
+      }
       const fmt = (x: number, w: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}`.padStart(w);
-      const bAvg = (bAbs / idx.length).toFixed(1).padStart(5);
-      const cAvg = (cAbs / idx.length).toFixed(1).padStart(5);
-      const dAvg = (dAbs / idx.length).toFixed(1).padStart(5);
+      const bAvg = (bAbs / n).toFixed(1).padStart(5);
+      const cAvg = (cAbs / n).toFixed(1).padStart(5);
+      const dAvg = (dAbs / n).toFixed(1).padStart(5);
       console.log(
         `  ${SUB_NAMES[s].padEnd(10)} ${label.padEnd(16)}  ${fmt(dTot, 7)}   ${fmt(dSubOnly, 7)}` +
-          `    ${fmt(dRestOnly, 7)}   ${bAvg}->${cAvg}     ${dAvg}${tags}`,
+          `    ${fmt(dRestOnly, 7)}  ${alpha.toFixed(3)}  ${fmt(vsNull, 7)}   ${bAvg}->${cAvg}     ${dAvg}${tags}`,
       );
     }
   }

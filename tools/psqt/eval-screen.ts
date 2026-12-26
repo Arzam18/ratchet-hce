@@ -5,14 +5,19 @@
  *   1. 4-layer and 9-subsystem RMS (cp) plus cross-layer cancellation ratio (`1 - var(sum)/sum(var)`);
  *   2. Per-phase (`Open`, `Mid`, `Late`, `End QQ`, `End Q1`, `End Q0`) and target-slice (`has-passer`,
  *      `high-ks`, `noQ-rooks`, `end-1wing`, `OCB`) conditional parity (mean |ev|, std ratio, OLS slope/R2/RMSE);
- *   3. 2-ply quiet equal-material smoothness cliffs (`>=100 cp`, `>=150 cp`) attributed by `E_SUB_*` driver;
+ *   3. 2-ply quiet equal-material smoothness cliffs (`>=100 cp`, `>=150 cp`) plus clean 2-ply queen-trade
+ *      (`QQ -> Q0`) jumps attributed by `E_SUB_*` driver;
  *   4. Static-eval to played search-score tracking WITH a matched-variance `NULL-shrink` control so
  *      variance compression cannot fake an eval improvement;
- *   5. Top-1% largest `|cand - base|` boards decomposed by `E_SUB_*`.
+ *   5. Top-1% largest `|cand - base|` boards decomposed by `E_SUB_*`;
+ *   6. Fast warm-hash in-tree search-sanity check (`--tree-nodes`, default `20000`, `0` to skip) measuring
+ *      `avgD`, `QS_share`, `TT_hit%`, `RFP%`, `NMP_cut/try`, `Fut%`, and `LmrRes%` by phase band to catch
+ *      NMP fail-low taxes and qsearch/RFP distortion before any race.
  *
  * Usage:
  *   bun tools/psqt/eval-screen.ts --base <base-stats.wasm> --cand <cand-stats.wasm> --pgn <file>
- *       [--games 200] [--skip 0] [--base-units <N>] [--cand-units <N>] [--out <report.md>]
+ *       [--games 200] [--skip 0] [--base-units <N>] [--cand-units <N>]
+ *       [--tree-nodes 20000] [--tree-games 30] [--tree-step 4] [--tree-hash 32] [--out <report.md>]
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -35,6 +40,8 @@ const S_SPACE = slots.E_SUB_SPACE;
 const S_THREATS = slots.E_SUB_THREATS;
 const S_KS = slots.E_SUB_KING_SAFETY;
 
+// ---------------------------------------------------------------- board & scaling helpers
+
 function isWhole(branch: number): boolean {
   return (
     branch === slots.B_NO_PAWNS_MINOR ||
@@ -44,6 +51,27 @@ function isWhole(branch: number): boolean {
   );
 }
 
+/** detects whether a build scaled both MG and EG halves on this position */
+function detectWhole(
+  branch: number,
+  mg: number,
+  eg: number,
+  scale: number,
+  phase: number,
+  mop: number,
+  evalW: number,
+): boolean {
+  if (scale === 256 || phase <= 0 || phase >= PHASE_MAX || mop !== 0) return isWhole(branch);
+  const egScl = Math.trunc((eg * scale) / 256);
+  const mgScl = Math.trunc((mg * scale) / 256);
+  const vEgOnly = Math.trunc((mg * phase + egScl * (PHASE_MAX - phase)) / PHASE_MAX);
+  const vWhole = Math.trunc((mgScl * phase + egScl * (PHASE_MAX - phase)) / PHASE_MAX);
+  const errEg = Math.abs(vEgOnly - evalW);
+  const errWh = Math.abs(vWhole - evalW);
+  if (errWh !== errEg) return errWh < errEg;
+  return isWhole(branch);
+}
+
 function isSpecial(branch: number): boolean {
   return branch === slots.B_DRAWN || branch === slots.B_KPK || branch === slots.B_KNNKP || branch === slots.B_KBNK;
 }
@@ -51,6 +79,9 @@ function isSpecial(branch: number): boolean {
 interface BoardInfo {
   count: number;
   matSig: number;
+  nonQMatSig: number;
+  wQ: number;
+  bQ: number;
   phaseBucket: number; // 0 Open, 1 Mid, 2 Late, 3 EndQQ, 4 EndQ1, 5 EndQ0
   hasPasser: boolean;
   noqRooks: boolean;
@@ -107,18 +138,10 @@ function inspectBoard(core: Engine): { info: BoardInfo; side: number } {
   }
   const wB = wBL + wBD;
   const bB = bBL + bBD;
-  // Exact 10-piece-count material hash for equal-material 2-ply smoothness checks
-  const matSig =
-    wPawns.length +
-    bPawns.length * 17 +
-    wN * 289 +
-    bN * 4913 +
-    wB * 83521 +
-    bB * 1419857 +
-    wR * 11 +
-    bR * 131 +
-    wQ * 1373 +
-    bQ * 13733;
+  // Exact 10-piece-count material hash for equal-material and queen-trade 2-ply checks
+  const nonQMatSig =
+    wPawns.length + bPawns.length * 17 + wN * 289 + bN * 4913 + wB * 83521 + bB * 1419857 + wR * 11 + bR * 131;
+  const matSig = nonQMatSig + wQ * 1373 + bQ * 13733;
 
   let phaseBucket = 5;
   if (count >= 26) phaseBucket = 0;
@@ -158,8 +181,13 @@ function inspectBoard(core: Engine): { info: BoardInfo; side: number } {
   const ks = (pawnFiles & 0xf0) !== 0;
   const end1Wing = count <= 14 && pawnFiles !== 0 && qs !== ks;
   const ocb = wB === 1 && bB === 1 && ((wBL === 1 && bBD === 1) || (wBD === 1 && bBL === 1));
-  return { info: { count, matSig, phaseBucket, hasPasser, noqRooks, end1Wing, ocb }, side: pos.side };
+  return {
+    info: { count, matSig, nonQMatSig, wQ, bQ, phaseBucket, hasPasser, noqRooks, end1Wing, ocb },
+    side: pos.side,
+  };
 }
+
+// ---------------------------------------------------------------- slice & search-score accumulators
 
 interface SliceAcc {
   n: number;
@@ -279,13 +307,16 @@ function extractSubs(
   out: Float64Array,
 ): { ev: number; layer: [number, number, number, number] } {
   const u = eng.evaluateUnits();
-  const ev = (side ? -u : u) / units;
+  const evalW = side ? -u : u;
+  const ev = evalW / units;
   const st = eng.stats;
   const w = (e: number) => st.statScratch(slots.X_EVAL + e);
   const branch = w(slots.E_BRANCH);
   const phase = w(slots.E_PHASE);
-  const scale = w(slots.E_SCALE) / 256;
-  const mgF = isSpecial(branch) ? 0 : (isWhole(branch) ? scale : 1) * (phase / PHASE_MAX);
+  const scaleI = w(slots.E_SCALE);
+  const scale = scaleI / 256;
+  const whole = detectWhole(branch, w(slots.E_MG), w(slots.E_EG), scaleI, phase, w(slots.E_MOP), evalW);
+  const mgF = isSpecial(branch) ? 0 : (whole ? scale : 1) * (phase / PHASE_MAX);
   const egF = isSpecial(branch) ? 0 : scale * ((PHASE_MAX - phase) / PHASE_MAX);
   for (let s = 0; s < slots.E_SUB_COUNT; s++) {
     const off = slots.E_SUB_BASE + s * 4;
@@ -299,6 +330,106 @@ function extractSubs(
   const l4 = ev - (l1 + l2 + l3);
   return { ev, layer: [l1, l2, l3, l4] };
 }
+
+// ---------------------------------------------------------------- in-tree search-sanity helper
+
+interface TreeBandAcc {
+  n: number;
+  depthSum: number;
+  nodes: number;
+  qsProbes: number;
+  ttProbes: number;
+  ttHits: number;
+  rfpTry: number;
+  rfpCut: number;
+  nmpTry: number;
+  nmpCut: number;
+  futTry: number;
+  futCut: number;
+  lmrTry: number;
+  lmrRes: number;
+}
+
+const mkTreeBand = (): TreeBandAcc => ({
+  n: 0,
+  depthSum: 0,
+  nodes: 0,
+  qsProbes: 0,
+  ttProbes: 0,
+  ttHits: 0,
+  rfpTry: 0,
+  rfpCut: 0,
+  nmpTry: 0,
+  nmpCut: 0,
+  futTry: 0,
+  futCut: 0,
+  lmrTry: 0,
+  lmrRes: 0,
+});
+
+function sumRange(eng: Engine, baseSlot: number, len = 32): [number, number] {
+  const st = eng.stats;
+  let c = 0;
+  let h = 0;
+  for (let i = 0; i < len; i++) {
+    c += st.statCount(baseSlot + i);
+    h += st.statHits(baseSlot + i);
+  }
+  return [c, h];
+}
+
+function recordTreeSearch(eng: Engine, acc: TreeBandAcc, nodesLimit: number): void {
+  const st = eng.stats;
+  st.statClear();
+  eng.setNodeLimit(nodesLimit);
+  eng.goClock({});
+  acc.n++;
+  acc.depthSum += eng.depth();
+  acc.nodes += eng.nodes();
+  acc.qsProbes += st.statCount(slots.S_TT_QS + slots.Q_PROBE);
+  const [ttC, ttH] = sumRange(eng, slots.S_TT_PROBE);
+  const [rfpC, rfpH] = sumRange(eng, slots.S_RFP);
+  const [nmpC, nmpH] = sumRange(eng, slots.S_NMP_CUT);
+  const [futC, futH] = sumRange(eng, slots.S_FUTILITY);
+  const [lmrC, lmrH] = sumRange(eng, slots.S_LMR_RESEARCH);
+  acc.ttProbes += ttC;
+  acc.ttHits += ttH;
+  acc.rfpTry += rfpC;
+  acc.rfpCut += rfpH;
+  acc.nmpTry += nmpC;
+  acc.nmpCut += nmpH;
+  acc.futTry += futC;
+  acc.futCut += futH;
+  acc.lmrTry += lmrC;
+  acc.lmrRes += lmrH;
+}
+
+function addTreeBand(dst: TreeBandAcc, src: TreeBandAcc): void {
+  dst.n += src.n;
+  dst.depthSum += src.depthSum;
+  dst.nodes += src.nodes;
+  dst.qsProbes += src.qsProbes;
+  dst.ttProbes += src.ttProbes;
+  dst.ttHits += src.ttHits;
+  dst.rfpTry += src.rfpTry;
+  dst.rfpCut += src.rfpCut;
+  dst.nmpTry += src.nmpTry;
+  dst.nmpCut += src.nmpCut;
+  dst.futTry += src.futTry;
+  dst.futCut += src.futCut;
+  dst.lmrTry += src.lmrTry;
+  dst.lmrRes += src.lmrRes;
+}
+
+function pct(a: number, b: number): number {
+  return b > 0 ? (a / b) * 100 : 0;
+}
+
+function signed(v: number, digits = 2): string {
+  return `${v >= 0 ? "+" : ""}${v.toFixed(digits)}`;
+}
+
+// ---------------------------------------------------------------- main screen runner
 
 function parseSearchComment(comment: string): number | null {
   if (!comment || comment.includes("book")) return null;
@@ -322,6 +453,10 @@ async function main(): Promise<void> {
   }
   const maxGames = Number(opt("--games") ?? 200);
   const skipGames = Number(opt("--skip") ?? 0);
+  const treeNodes = Number(opt("--tree-nodes") ?? 20000);
+  const treeGames = Number(opt("--tree-games") ?? 30);
+  const treeStep = Math.max(1, Number(opt("--tree-step") ?? 4));
+  const treeHash = Number(opt("--tree-hash") ?? 32);
   const outPath = opt("--out");
 
   const core = await Engine.load(join(root, "build/core.wasm"));
@@ -375,6 +510,20 @@ async function main(): Promise<void> {
   const q2DrvB = new Int32Array(9);
   const q2DrvC = new Int32Array(9);
 
+  // 2-ply clean queen-trade (QQ -> Q0) jump accumulators
+  let qtN = 0;
+  let qtSumB = 0;
+  let qtSumC = 0;
+  let qtB150 = 0;
+  let qtC150 = 0;
+  let qtSrN = 0;
+  let qtSrSum = 0;
+  let qtSr150 = 0;
+  const qtDrvB = new Int32Array(9);
+  const qtDrvC = new Int32Array(9);
+  const qtAlB = new Float64Array(9);
+  const qtAlC = new Float64Array(9);
+
   const srRows: SrRow[] = [];
   const deltas: Array<{ absD: number; d: number; b: number; c: number; phase: number; dSub: Float64Array }> = [];
 
@@ -390,6 +539,10 @@ async function main(): Promise<void> {
     const prevEvB = [Number.NaN, Number.NaN];
     const prevEvC = [Number.NaN, Number.NaN];
     const prevMat = [-1, -1];
+    const prevNonQMat = [-1, -1];
+    const prevWQ = [0, 0];
+    const prevBQ = [0, 0];
+    const prevSrW = [Number.NaN, Number.NaN];
     const prevChk = [true, true];
     const prevSubB = [new Float64Array(9), new Float64Array(9)];
     const prevSubC = [new Float64Array(9), new Float64Array(9)];
@@ -466,16 +619,67 @@ async function main(): Promise<void> {
             q2DrvC[maxI]++;
           }
         }
+        const srStm = parseSearchComment(comment);
+        const srW = srStm !== null && Math.abs(srStm) <= 1500 ? (side === 0 ? srStm : -srStm) : Number.NaN;
+        if (
+          !Number.isNaN(prevEvB[side]) &&
+          !prevChk[side] &&
+          prevWQ[side] === 1 &&
+          prevBQ[side] === 1 &&
+          info.wQ === 0 &&
+          info.bQ === 0 &&
+          prevNonQMat[side] === info.nonQMatSig
+        ) {
+          const dB = bRes.ev - prevEvB[side];
+          const dC = cRes.ev - prevEvC[side];
+          const jB = Math.abs(dB);
+          const jC = Math.abs(dC);
+          qtN++;
+          qtSumB += jB;
+          qtSumC += jC;
+          if (jB >= 150) qtB150++;
+          if (jC >= 150) qtC150++;
+          const sB = dB >= 0 ? 1 : -1;
+          const sC = dC >= 0 ? 1 : -1;
+          let maxIB = 0;
+          let maxVB = -1;
+          let maxIC = 0;
+          let maxVC = -1;
+          for (let s = 0; s < 9; s++) {
+            const dsB = bSub[s] - prevSubB[side][s];
+            const dsC = cSub[s] - prevSubC[side][s];
+            qtAlB[s] += dsB * sB;
+            qtAlC[s] += dsC * sC;
+            if (Math.abs(dsB) > maxVB) {
+              maxVB = Math.abs(dsB);
+              maxIB = s;
+            }
+            if (Math.abs(dsC) > maxVC) {
+              maxVC = Math.abs(dsC);
+              maxIC = s;
+            }
+          }
+          if (jB >= 150) qtDrvB[maxIB]++;
+          if (jC >= 150) qtDrvC[maxIC]++;
+          if (!Number.isNaN(srW) && !Number.isNaN(prevSrW[side])) {
+            const jS = Math.abs(srW - prevSrW[side]);
+            qtSrN++;
+            qtSrSum += jS;
+            if (jS >= 150) qtSr150++;
+          }
+        }
         prevEvB[side] = bRes.ev;
         prevEvC[side] = cRes.ev;
         prevMat[side] = info.matSig;
+        prevNonQMat[side] = info.nonQMatSig;
+        prevWQ[side] = info.wQ;
+        prevBQ[side] = info.bQ;
+        prevSrW[side] = srW;
         prevChk[side] = false;
         prevSubB[side].set(bSub);
         prevSubC[side].set(cSub);
 
-        const srStm = parseSearchComment(comment);
-        if (srStm !== null && Math.abs(srStm) <= 1500) {
-          const srW = side === 0 ? srStm : -srStm;
+        if (!Number.isNaN(srW)) {
           srRows.push({ phase: info.phaseBucket, b: bRes.ev, c: cRes.ev, sr: srW });
         }
 
@@ -587,6 +791,41 @@ async function main(): Promise<void> {
   }
   log("");
 
+  log("### 3b. 2-Ply Clean Queen-Trade Jump (QQ -> Q0)");
+  log("");
+  if (qtN > 0) {
+    const qtMeanB = (qtSumB / qtN).toFixed(1);
+    const qtMeanC = (qtSumC / qtN).toFixed(1);
+    const qtP150B = ((qtB150 / qtN) * 100).toFixed(1);
+    const qtP150C = ((qtC150 / qtN) * 100).toFixed(1);
+    const srMean = qtSrN > 0 ? (qtSrSum / qtSrN).toFixed(1) : "";
+    const srP150 = qtSrN > 0 ? ((qtSr150 / qtSrN) * 100).toFixed(1) : "";
+    const srPart = qtSrN > 0 ? ` | search \`|Δsr|\` \`${srMean} cp\` (\`${srP150}%\` >=150, N=${qtSrN})` : "";
+    log(
+      `- Pairs: ${qtN} | mean \`|Δ2ply|\`: base \`${qtMeanB} cp\` -> cand \`${qtMeanC} cp\`` +
+        ` | \`>=150 cp\`: base \`${qtP150B}%\` -> cand \`${qtP150C}%\`${srPart}`,
+    );
+    const al = (arr: Float64Array, s: number) => (arr[s] / qtN).toFixed(1);
+    log(
+      `- Aligned \`Δsub\` (cp) — \`psq\`: \`${al(qtAlB, S_PSQ)}\` -> \`${al(qtAlC, S_PSQ)}\`` +
+        ` | \`ks\`: \`${al(qtAlB, S_KS)}\` -> \`${al(qtAlC, S_KS)}\`` +
+        ` | \`threats\`: \`${al(qtAlB, S_THREATS)}\` -> \`${al(qtAlC, S_THREATS)}\``,
+    );
+    if (qtB150 + qtC150 > 0) {
+      const drvLine = (arr: Int32Array, tot: number) =>
+        SUB_NAMES.map((nm, i) =>
+          arr[i] > 0 ? `${nm}=${arr[i]}(${((arr[i] / Math.max(1, tot)) * 100).toFixed(0)}%)` : "",
+        )
+          .filter(Boolean)
+          .join(", ");
+      log(`- \`>=150 cp\` primary drivers — base: ${drvLine(qtDrvB, qtB150) || "none"}`);
+      log(`- \`>=150 cp\` primary drivers — cand: ${drvLine(qtDrvC, qtC150) || "none"}`);
+    }
+  } else {
+    log("- No clean 2-ply QQ -> Q0 transitions found in this PGN sample.");
+  }
+  log("");
+
   // 4. Search-Score Tracking with Matched-Variance NULL-shrink Control
   log("## 4. Search-Score Tracking with Matched-Variance NULL-shrink Control");
   log("");
@@ -663,6 +902,113 @@ async function main(): Promise<void> {
   log("|---|---:|---:|");
   for (let s = 0; s < 9; s++) {
     log(`| ${SUB_NAMES[s]} | ${(topAbs[s] / top.length).toFixed(1)} | ${(topSigned[s] / top.length).toFixed(1)} |`);
+  }
+
+  // 6. Fast In-Tree Search-Sanity Check (NMP_cut/try, QS_share, RFP%, TT_hit%, avgD)
+  if (treeNodes > 0) {
+    const bandNames = ["Open>=26", "Mid19-25", "Late13-18", "EndQQ+Q1", "EndQ0"];
+    const bBands = bandNames.map(mkTreeBand);
+    const cBands = bandNames.map(mkTreeBand);
+    base.setHash(treeHash);
+    cand.setHash(treeHash);
+    base.stats.logMask(0, 0);
+    cand.stats.logMask(0, 0);
+    const nTreeGames = Math.min(games.length, treeGames);
+    for (let gi = 0; gi < nTreeGames; gi++) {
+      const g = games[gi];
+      core.setPosition(g.fen, []);
+      base.newGame();
+      cand.newGame();
+      base.setPosition(g.fen, []);
+      cand.setPosition(g.fen, []);
+      let sampled = 0;
+      for (let ply = 0; ply < g.moves.length; ply++) {
+        const mvStr = g.moves[ply];
+        const comment = g.comments[ply] ?? "";
+        const legal = core.legalMoves();
+        const m = legal.find((x) => moveToUci(x) === mvStr);
+        if (m === undefined) break;
+        const isBook = comment.includes("book");
+        if (!isBook && ply >= 8 && !core.inCheck() && sampled % treeStep === 0) {
+          const { info } = inspectBoard(core);
+          const bIdx = info.phaseBucket <= 2 ? info.phaseBucket : info.phaseBucket <= 4 ? 3 : 4;
+          recordTreeSearch(base, bBands[bIdx], treeNodes);
+          recordTreeSearch(cand, cBands[bIdx], treeNodes);
+        }
+        if (!isBook && ply >= 8) sampled++;
+        core.playMove(m);
+        base.playMove(m);
+        cand.playMove(m);
+      }
+    }
+    const bAll = mkTreeBand();
+    const cAll = mkTreeBand();
+    for (let i = 0; i < bandNames.length; i++) {
+      addTreeBand(bAll, bBands[i]);
+      addTreeBand(cAll, cBands[i]);
+    }
+    log("");
+    log(
+      `## 6. In-Tree Search-Sanity Check (${bAll.n} pos @ ${treeNodes} nodes, ` +
+        `warm ${treeHash} MB hash, ${nTreeGames}g step=${treeStep})`,
+    );
+    log("");
+    log("| Band | N | avgD (Δ) | QS_share (Δ) | TT_hit% (Δ) | RFP% (Δ) | NMP_cut/try (Δ) | Fut% (Δ) | LmrRes% (Δ) |");
+    log("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    const treeFlags: string[] = [];
+    const rows6: Array<[string, TreeBandAcc, TreeBandAcc]> = [
+      ["ALL", bAll, cAll],
+      ...bandNames.map((nm, i) => [nm, bBands[i], cBands[i]] as [string, TreeBandAcc, TreeBandAcc]),
+    ];
+    for (const [nm, ba, ca] of rows6) {
+      if (ba.n === 0) continue;
+      const bD = ba.depthSum / ba.n;
+      const cD = ca.depthSum / ca.n;
+      const bQs = pct(ba.qsProbes, ba.nodes);
+      const cQs = pct(ca.qsProbes, ca.nodes);
+      const bTt = pct(ba.ttHits, ba.ttProbes);
+      const cTt = pct(ca.ttHits, ca.ttProbes);
+      const bRfp = pct(ba.rfpCut, ba.rfpTry);
+      const cRfp = pct(ca.rfpCut, ca.rfpTry);
+      const bNmp = pct(ba.nmpCut, ba.nmpTry);
+      const cNmp = pct(ca.nmpCut, ca.nmpTry);
+      const bFut = pct(ba.futCut, ba.futTry);
+      const cFut = pct(ca.futCut, ca.futTry);
+      const bLmr = pct(ba.lmrRes, ba.lmrTry);
+      const cLmr = pct(ca.lmrRes, ca.lmrTry);
+      if ((nm === "Open>=26" || nm === "Mid19-25") && ba.n >= 15) {
+        if (cNmp - bNmp <= -1.5) {
+          treeFlags.push(
+            `[NMP-TAX] ${nm}: NMP_cut/try ${bNmp.toFixed(2)}% -> ${cNmp.toFixed(2)}% (${signed(cNmp - bNmp)}%)`,
+          );
+        }
+        if (cQs - bQs <= -0.75) {
+          treeFlags.push(
+            `[QS-SHRINK] ${nm}: QS_share ${bQs.toFixed(2)}% -> ${cQs.toFixed(2)}% (${signed(cQs - bQs)}%)`,
+          );
+        }
+        if (cRfp - bRfp >= 0.8) {
+          treeFlags.push(
+            `[RFP-INFLATE] ${nm}: RFP% ${bRfp.toFixed(2)}% -> ${cRfp.toFixed(2)}% (${signed(cRfp - bRfp)}%)`,
+          );
+        }
+        if (cD - bD <= -0.08) {
+          treeFlags.push(`[DEPTH-LOSS] ${nm}: avgD ${bD.toFixed(2)} -> ${cD.toFixed(2)} (${signed(cD - bD)})`);
+        }
+      }
+      log(
+        `| ${nm.padEnd(9)} | ${String(ba.n).padStart(3)} ` +
+          `| ${cD.toFixed(2)} (${signed(cD - bD)}) ` +
+          `| ${cQs.toFixed(2)}% (${signed(cQs - bQs)}%) ` +
+          `| ${cTt.toFixed(2)}% (${signed(cTt - bTt)}%) ` +
+          `| ${cRfp.toFixed(2)}% (${signed(cRfp - bRfp)}%) ` +
+          `| ${cNmp.toFixed(2)}% (${signed(cNmp - bNmp)}%) ` +
+          `| ${cFut.toFixed(2)}% (${signed(cFut - bFut)}%) ` +
+          `| ${cLmr.toFixed(2)}% (${signed(cLmr - bLmr)}%) |`,
+      );
+    }
+    log("");
+    log(`- In-tree sanity flags (${treeFlags.length}): ${treeFlags.length === 0 ? "none" : treeFlags.join("; ")}`);
   }
 
   const out = `${lines.join("\n")}\n`;
