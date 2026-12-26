@@ -442,8 +442,8 @@ export const SAFETY_UNSAFE_EG = 40;
 export const SAFETY_OFFSET_MG = -18;
 export const SAFETY_OFFSET_EG = -72;
 
-// The king's flank: its wing, four files wide, on its side's first five ranks (pieces.ts KING_FLANK). 0 turns a value
-// off. The SAFETY_FLANK_ values were fit alone with every other value fixed: results/tuning.md, the local-search row.
+// The king's flank: its wing, four files wide, on its side's first five ranks (pieces.ts KING_FLANK).
+// 0 turns a value off.
 /**
  * per flank square the enemy attacks, and per one it attacks twice, in the safety sum; Clockwork bedb1e8's four
  * KS_FLANK weights in its sum. Not taken: Stockfish 11 Evaluation::king's one count, squared, inside its king danger,

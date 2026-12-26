@@ -96,7 +96,7 @@ bun tools/package.ts          # dist/: the .wasm, the browser Worker, native bui
 - **Remove a form's avoidable code cost before its test.**
 - **Size a tune by its total games.** A value's resolution follows the total, whatever the count of values.
 - **A fit's loss ranks fits, and its proof is the SPRT against main,** as for a tune.
-- **Write tuned values into the engine itself,** as a commit. Record shipped fits and shipped SPSA checkpoints manually in `results/tuning.md`; auto-writing `results/tuning.md` is retired.
+- **Write tuned values into the engine itself,** as a commit. Record tunes internally in `<artifacts>/notes/hce-tunes-ledger.md`, not in `results/`.
 - **Agree a tune's map, its game count and its clock with the user before it starts.**
 
 ## Testing a change
