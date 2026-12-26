@@ -47,7 +47,8 @@ function isWhole(branch: number): boolean {
     branch === slots.B_NO_PAWNS_MINOR ||
     branch === slots.B_NO_PAWNS_GRADED ||
     branch === slots.B_WRONG_BISHOP ||
-    branch === slots.B_FORTRESS
+    branch === slots.B_FORTRESS ||
+    branch === slots.B_ONE_QUEEN
   );
 }
 

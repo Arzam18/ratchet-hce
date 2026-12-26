@@ -178,7 +178,8 @@ export async function runTermsCheck(
     br === slots.B_NO_PAWNS_MINOR ||
     br === slots.B_NO_PAWNS_GRADED ||
     br === slots.B_WRONG_BISHOP ||
-    br === slots.B_FORTRESS;
+    br === slots.B_FORTRESS ||
+    br === slots.B_ONE_QUEEN;
 
   for (let i = 0; i < N; i++) {
     const rec = sampleRecs[i];

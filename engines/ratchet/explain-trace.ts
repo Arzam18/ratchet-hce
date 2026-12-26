@@ -936,7 +936,7 @@ export function finishScalingAndMopup(wk: i32, bk: i32, pawns: u64, phase: i32):
         scale = 0;
       }
     }
-    const whole = scale >= 0;
+    let whole = scale >= 0;
     exScaleWhole = whole;
 
     if (!whole) {
@@ -1006,9 +1006,13 @@ export function finishScalingAndMopup(wk: i32, bk: i32, pawns: u64, phase: i32):
           let sc = min(SCALE_BASE + SCALE_PER_PAWN * sPawnCount, 256);
           const allQueens = bb[QUEEN] | bb[8 | QUEEN];
           if (allQueens && !(allQueens & (allQueens - 1))) {
+            const qStrong = eg > 0 || (eg == 0 && mgSum > 0) ? 0 : 1;
+            const qScale = min(SCALE_BASE + SCALE_PER_PAWN * <i32>popcnt(bb[(qStrong << 3) | PAWN]), 256);
             const oppMinors = bb[QUEEN] ? <i32>popcnt(bb[8 | KNIGHT] | bbish) : <i32>popcnt(bb[KNIGHT] | wb);
             exBranch = B_ONE_QUEEN;
-            scale = min(sc, 148 + 12 * oppMinors);
+            scale = min(qScale, 164 + 12 * oppMinors);
+            whole = true;
+            exScaleWhole = true;
           } else {
             if (oneWing) sc = max(sc - 24, 32);
             exBranch = oneWing ? B_ONE_WING : B_BASE;

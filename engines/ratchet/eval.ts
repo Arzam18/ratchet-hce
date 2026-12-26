@@ -253,12 +253,15 @@ function cannotWin(mg: i32, eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
 
 /**
  * The endgame half's scale out of 256, for the side it favors, where `cannotWin` gives none: Stash 37
- * eval_scale_endgame's other cases, one-wing rook scaling (Stockfish 16836f39 and 67818ee9), single-queen scaling
- * (Stockfish c7194bd9 and 69d3be42), one-minor-one-pawn scaling (Lynx 1d3047b5), and general one-wing strong-pawn
- * damping (Weiss b65b91e). The other narrow endgame-specific functions of Stash 37 endgame.c are not taken.
- * Features: Draw_Evaluation, Bishops_of_Opposite_Colors.
+ * eval_scale_endgame's other cases, one-wing rook scaling (Stockfish 16836f39 and 67818ee9), single-queen whole-eval
+ * scaling (adapting Stockfish c7194bd9 and 69d3be42 to scale both halves with bit 9 set, since one-queen positions sit
+ * at phase >= 4 where unscaled middlegame scores leak through the taper; EG-only 148 + 12 * oppMinors and
+ * Ethereal 12.75's omission of single-queen scaling are not taken), one-minor-one-pawn scaling (Lynx 1d3047b5), and
+ * general one-wing strong-pawn damping (Weiss b65b91e). The other narrow endgame-specific functions of Stash 37
+ * endgame.c are not taken.
+ * Features: Draw_Evaluation, Bishops_of_Opposite_Colors, Tapered_Eval.
  */
-function endgameScale(eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
+function endgameScale(mg: i32, eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
   const strong = eg > 0 ? 0 : 1;
   const weak = strong ^ 1;
   const sPawns = bb[(strong << 3) | PAWN];
@@ -325,12 +328,16 @@ function endgameScale(eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
     }
   }
   let scale = min(SCALE_BASE + SCALE_PER_PAWN * sPawnCount, 256);
-  // single-queen endgame scaled by enemy minor count, Stockfish c7194bd9 and 69d3be42. Feature: Draw_Evaluation.
+  // single-queen whole-eval scaling by enemy minor count, adapting Stockfish c7194bd9 and 69d3be42.
+  // Bit 9 signals whole-eval scaling to `evalBody`; use mg tie-break when eg == 0 for color symmetry.
+  // Features: Draw_Evaluation, Tapered_Eval.
   const allQueens = bb[QUEEN] | bb[8 | QUEEN];
   if (allQueens && !(allQueens & (allQueens - 1))) {
+    const qStrong = eg > 0 || (eg == 0 && mg > 0) ? 0 : 1;
+    const qScale = min(SCALE_BASE + SCALE_PER_PAWN * <i32>popcnt(bb[(qStrong << 3) | PAWN]), 256);
     const oppMinors = bb[QUEEN] ? <i32>popcnt(bb[8 | KNIGHT] | bbish) : <i32>popcnt(bb[KNIGHT] | wb);
     if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_ONE_QUEEN);
-    return min(scale, 148 + 12 * oppMinors);
+    return min(qScale, 164 + 12 * oppMinors) | 512;
   }
   // strong pawns on one wing only, Weiss b65b91e ScaleFactor. Feature: Draw_Evaluation.
   if (oneWing) scale = max(scale - 24, 32);
@@ -742,8 +749,14 @@ function evalScratch(): i32 {
     const egRaw = (cached ? matEg : scratchMatEg()) + egOf(s) + kingSafetyEg;
     let eg = egRaw + complexity(egRaw, pawns);
     let scale = cannotWin(v, eg, wKing, bKing, phase);
-    const whole = scale >= 0;
-    if (!whole) scale = endgameScale(eg, wKing, bKing, phase);
+    let whole = scale >= 0;
+    if (!whole) {
+      scale = endgameScale(v, eg, wKing, bKing, phase);
+      if (scale >= 512) {
+        whole = true;
+        scale &= 511;
+      }
+    }
     if (isDefined(STATS)) {
       statSet(X_EVAL + E_EG, eg);
       statSet(X_EVAL + E_SCALE, scale);
