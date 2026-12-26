@@ -1470,16 +1470,11 @@ export function stepBatch(
     const dEgRaw: f32 = hasEg ? newEgLogit * unitsPerLogit - curEg : 0.0;
     let dEgEff: f32 = dEgRaw;
     let egGradScale: f32 = 1.0;
-    if (hasEg && egRawPtr != 0 && phase < PHASE_MAX) {
+    if (hasEg && egRawPtr != 0 && phase > 0 && phase < PHASE_MAX) {
       const mEgRaw = <f32>load<i16>(egRawPtr + (<usize>p << 1));
       const pawns = unchecked(bb[PAWN]) | unchecked(bb[8 | PAWN]);
       const flanks = (pawns & KINGSIDE) != 0 && (pawns & QUEENSIDE) != 0 ? compFlanks : 0;
-      const pure =
-        (unchecked(bb[0]) ^ unchecked(bb[KING]) ^ unchecked(bb[PAWN])) == 0 &&
-        (unchecked(bb[8]) ^ unchecked(bb[8 | KING]) ^ unchecked(bb[8 | PAWN])) == 0
-          ? compEndgame
-          : 0;
-      const c = <f32>(compPawns * <i32>popcnt(pawns) + flanks + pure + compOffset);
+      const c = <f32>(compPawns * <i32>popcnt(pawns) + flanks + compOffset);
       const egOld = applyComplexity(mEgRaw, c);
       const egRawNew = mEgRaw + dEgRaw;
       const egNew = applyComplexity(egRawNew, c);

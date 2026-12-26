@@ -15,7 +15,6 @@ import { BISHOP, FILE_A, KING, KNIGHT, PAWN, QUEEN, ROOK } from "../../core/cons
 import { bb, hash, side } from "../../core/position";
 import { KING_ATT, bishopAttacks } from "../../core/tables";
 import {
-  COMPLEXITY_ENDGAME,
   COMPLEXITY_FLANKS,
   COMPLEXITY_OFFSET,
   COMPLEXITY_PAWNS,
@@ -598,14 +597,15 @@ export function kbnkScore(strong: i32, wKing: i32, bKing: i32): i32 {
 const EVAL_MAX = 15000;
 
 /**
- * The endgame half's adjustment by how likely the stronger side is to convert,
- * Xiphos 0.6 eval's initiative and Ethereal 12.75 evaluateComplexity. It never changes
- * which side is ahead. Feature: Initiative.
+ * The endgame half's adjustment for piece-endgame conversion likelihood, adapting Xiphos 0.6 eval's initiative and
+ * Ethereal 12.75 evaluateComplexity. It never changes which side is ahead. Pure pawn endgames (`phase == 0`) bypass
+ * this adjustment altogether; the additive pure-pawn offset inside the negative-offset clamp of Xiphos 0.6 and
+ * Ethereal 12.75 evaluateComplexity is not taken, as it over-clamps one-wing pawn endgames and inflates two-wing
+ * pawn endgames. Feature: Initiative.
  */
 function complexity(eg: i32, pawns: u64): i32 {
   const flanks = pawns & KINGSIDE && pawns & QUEENSIDE ? COMPLEXITY_FLANKS : 0;
-  const pure = !(bb[0] ^ bb[KING] ^ bb[PAWN]) && !(bb[8] ^ bb[8 | KING] ^ bb[8 | PAWN]) ? COMPLEXITY_ENDGAME : 0;
-  const c = COMPLEXITY_PAWNS * <i32>popcnt(pawns) + flanks + pure + COMPLEXITY_OFFSET;
+  const c = COMPLEXITY_PAWNS * <i32>popcnt(pawns) + flanks + COMPLEXITY_OFFSET;
   const v = max(c, -abs(eg));
   return eg > 0 ? v : eg < 0 ? -v : 0;
 }
@@ -747,7 +747,7 @@ function evalScratch(): i32 {
   // at the full phase the endgame half weighs nothing
   if (phase < PHASE_MAX) {
     const egRaw = (cached ? matEg : scratchMatEg()) + egOf(s) + kingSafetyEg;
-    let eg = egRaw + complexity(egRaw, pawns);
+    let eg = phase > 0 ? egRaw + complexity(egRaw, pawns) : egRaw;
     let scale = cannotWin(v, eg, wKing, bKing, phase);
     let whole = scale >= 0;
     if (!whole) {

@@ -25,7 +25,6 @@ import {
 import { DARK, DIST, FILE_H, RANK_1, distance, pawnAttacks, pawnAttacks2, relRank } from "./geometry";
 import { kpkWins } from "./kpk";
 import {
-  COMPLEXITY_ENDGAME,
   COMPLEXITY_FLANKS,
   COMPLEXITY_OFFSET,
   COMPLEXITY_PAWNS,
@@ -878,11 +877,14 @@ export function finishScalingAndMopup(wk: i32, bk: i32, pawns: u64, phase: i32):
   exScale = 256;
   exScaleWhole = false;
   if (phase < PHASE_MAX) {
-    const flanks = pawns & KINGSIDE && pawns & QUEENSIDE ? COMPLEXITY_FLANKS : 0;
-    const pure = !(bb[0] ^ bb[KING] ^ bb[PAWN]) && !(bb[8] ^ bb[8 | KING] ^ bb[8 | PAWN]) ? COMPLEXITY_ENDGAME : 0;
-    const cRaw = COMPLEXITY_PAWNS * <i32>popcnt(pawns) + flanks + pure + COMPLEXITY_OFFSET;
-    const cVal = max(cRaw, -abs(egSum));
-    exComplexityEg = egSum > 0 ? cVal : egSum < 0 ? -cVal : 0;
+    if (phase > 0) {
+      const flanks = pawns & KINGSIDE && pawns & QUEENSIDE ? COMPLEXITY_FLANKS : 0;
+      const cRaw = COMPLEXITY_PAWNS * <i32>popcnt(pawns) + flanks + COMPLEXITY_OFFSET;
+      const cVal = max(cRaw, -abs(egSum));
+      exComplexityEg = egSum > 0 ? cVal : egSum < 0 ? -cVal : 0;
+    } else {
+      exComplexityEg = 0;
+    }
     let eg = egSum + exComplexityEg;
     exTotalEg = eg;
 
