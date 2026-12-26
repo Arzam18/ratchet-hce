@@ -267,6 +267,7 @@ import {
   SE_SEARCH_ADD,
   SE_TRIPLE_MARGIN,
   SE_TT_DEPTH,
+  TEMPO_EG,
   TEMPO_MG,
   TT_CUT_NODE,
   TT_DEPTH_SHIFT,
@@ -1199,14 +1200,18 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
         const rfpMax = max(RFP_MARGIN_MIN, rfpBase - (RFP_IMPROVING - trendSpan));
         let rfpCut = pruneEval - rfpMax >= beta;
         if (!rfpCut) {
-          // continuous RFP static trend: 2-ply delta plus tempo-corrected 1-ply opponent worsening
-          // (Stockfish db13f963 search, Berserk 899c0bee Negamax; removes 2 * tempo bias in staticEval + s1).
+          // continuous RFP static trend: 2-ply delta plus tapered tempo-corrected 1-ply opponent worsening
+          // (adapting Stockfish db13f963 search and Berserk 899c0bee Negamax to tapered TEMPO_MG/TEMPO_EG, with
+          // 215/256 average endgame scaling on TEMPO_EG so d1 stays centered as TEMPO_MG/TEMPO_EG move; flat
+          // single-constant 2 * tempo and unscaled TEMPO_EG forms are not taken).
           // Features: Reverse_Futility_Pruning, Improving.
           const s1 = ssStatic[p + SS - 1];
           const s2 = ssStatic[p + SS - 2];
           const s4 = ssStatic[p + SS - 4];
           const d2 = s2 != EVAL_NONE ? staticEval - s2 : s4 != EVAL_NONE ? staticEval - s4 : 0;
-          const d1 = s1 != EVAL_NONE ? staticEval + s1 - (2 * TEMPO_MG + (24 - currentPhase())) : 0;
+          const ph = currentPhase();
+          const egTempo = (TEMPO_EG * 215) >> 8;
+          const d1 = s1 != EVAL_NONE ? staticEval + s1 - (TEMPO_MG * ph + egTempo * (24 - ph)) / 12 : 0;
           const t2 = max(-64, min(64, d2));
           const t1 = max(-64, min(64, d1));
           const rfpTrendDed = RFP_IMPROVING + ((t2 * RFP_TREND_D2 + t1 * RFP_TREND_D1) >> 6);
