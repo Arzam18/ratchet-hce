@@ -18,8 +18,8 @@ export const MAT_EG: StaticArray<i32> = [0, 316, 812, 953, 1543, 2641, 0];
  * The side to move's bonus, added as a (middlegame, endgame) pair before the
  * blend (Stash 37 Initiative). Feature: Tempo.
  */
-export const TEMPO_MG = 28;
-export const TEMPO_EG = 49;
+export const TEMPO_MG = 30;
+export const TEMPO_EG = 41;
 
 /**
  * KXK mop-up, vendor/cpw/pages/Mop-up_Evaluation.wiki: per step of the bare
@@ -624,9 +624,9 @@ export const UPCOMING_REP = 2;
 export const RFP_DEPTH = 7;
 export const RFP_MARGIN = 82;
 export const RFP_QUAD = 4;
-export const RFP_IMPROVING = 52;
-export const RFP_TREND_D2 = 36;
-export const RFP_TREND_D1 = 25;
+export const RFP_IMPROVING = 50;
+export const RFP_TREND_D2 = 38;
+export const RFP_TREND_D1 = 30;
 export const RFP_MARGIN_MIN = 16;
 
 /**
@@ -637,7 +637,7 @@ export const RFP_MARGIN_MIN = 16;
 export const RAZOR_DEPTH = 3;
 /** at this depth or less, razoring returns qsearch's score without the null-window test */
 export const RAZOR_QS_DEPTH = 2;
-export const RAZOR_MARGIN = 204;
+export const RAZOR_MARGIN = 193;
 
 /**
  * Null move, Ethereal 12.75 search's base and eval term with a granular depth slope `(depth * NMP_DEPTH_MUL) >> 8`
@@ -647,7 +647,7 @@ export const RAZOR_MARGIN = 204;
  */
 export const NMP_DEPTH = 2;
 export const NMP_BASE = 4;
-export const NMP_DEPTH_MUL = 89;
+export const NMP_DEPTH_MUL = 85;
 export const NMP_EVAL_DIV = 331;
 export const NMP_EVAL_MAX = 3;
 /**
@@ -659,15 +659,15 @@ export const NMP_CUT_NODE = 1;
  * The null move needs the eval at or above beta by this much: Stash 8546bfe search's 30 at its PAWN_MG_SCORE 103. 0
  * gives the plain test, eval >= beta. Feature: Null_Move_Pruning.
  */
-export const NMP_EVAL_MARGIN = 37;
+export const NMP_EVAL_MARGIN = 33;
 /**
  * 1: the null move also needs the static eval at or above beta + NMP_STATIC_BASE - NMP_STATIC_PER * depth,
  * Weiss c735b8f AlphaBeta: 138 and 13 at its P_MG 104, a gate that eases with depth. 0 turns it off. Stockfish 11
  * search's gate also eases when improving, the form not taken. Feature: Null_Move_Pruning.
  */
 export const NMP_STATIC = 1;
-export const NMP_STATIC_BASE = 173;
-export const NMP_STATIC_PER = 16;
+export const NMP_STATIC_BASE = 187;
+export const NMP_STATIC_PER = 17;
 
 /**
  * ProbCut, Stash f91e750 search: depth >= 6, beta + 152 at its PAWN_MG_SCORE
@@ -698,14 +698,14 @@ export const SE_DEPTH = 6;
  */
 export const SE_SEARCH_ADD = 0;
 export const SE_TT_DEPTH = 3;
-export const SE_MARGIN = 15;
+export const SE_MARGIN = 16;
 export const SE_MARGIN_DIV = 16;
 /**
  * A double extension at a non-PV node whose singular search fails low by more than SE_DOUBLE_MARGIN (Stash f91e750
  * search, bounded per line by 2 * ssDouble < rootDepth; Stash's redundant flat count cap is not taken).
  * Feature: Singular_Extensions.
  */
-export const SE_DOUBLE_MARGIN = 25;
+export const SE_DOUBLE_MARGIN = 21;
 /**
  * A double extension becomes a triple when the TT move is quiet and the singular search fails low by more than this,
  * Stash f91e750 search's 120 at its PAWN_MG_SCORE 103; 100000000 turns it off. Clockwork 641d9f5 Worker::search lowers
@@ -753,12 +753,12 @@ export const TT_DEPTH_SHIFT = 7;
  * Features: Depth#Fractional_Plies, Late_Move_Reductions, Futility_Pruning, Improving.
  */
 export const BUDGET_SELECTIVE = 1;
-export const BUDGET_BASE = 287;
-export const BUDGET_RANK_SCALE = 216;
+export const BUDGET_BASE = 294;
+export const BUDGET_RANK_SCALE = 214;
 export const BUDGET_KILLER = 256;
 export const BUDGET_NOISY_BASE = -386;
 export const BUDGET_NOISY_SCALE = 100;
-export const BUDGET_NON_PV = 254;
+export const BUDGET_NON_PV = 243;
 /**
  * 1: the non-PV term skips a node whose TT entry has the PV bit, a node that is or was on a PV (Berserk f05f9dc
  * Negamax); qsearch then keeps the bit when it stores. 0 turns it off. Clockwork 04f2f0e Worker::search takes a ply
@@ -766,10 +766,10 @@ export const BUDGET_NON_PV = 254;
  * Feature: Late_Move_Reductions.
  */
 export const LMR_TT_PV = 1;
-export const BUDGET_NOT_IMP = 205;
-export const BUDGET_CUT = 249;
+export const BUDGET_NOT_IMP = 217;
+export const BUDGET_CUT = 251;
 export const BUDGET_TT_NOISY = 157;
-export const BUDGET_FAIL_HIGH = 205;
+export const BUDGET_FAIL_HIGH = 213;
 export const BUDGET_FH_COUNT = 3;
 /**
  * Binary quiet LMR reduction step added at interior PV nodes once an earlier move has raised alpha
@@ -778,8 +778,8 @@ export const BUDGET_FH_COUNT = 3;
  * or searchRoot). Applied only to LMR reducedRaw so PV quiet tails and root moves stay unpruned. 0 turns it off.
  * Feature: Late_Move_Reductions.
  */
-export const BUDGET_ALPHA_RAISE = 138;
-export const BUDGET_HIST_STEP = 207;
+export const BUDGET_ALPHA_RAISE = 158;
+export const BUDGET_HIST_STEP = 220;
 export const BUDGET_NOISY_HIST_STEP = 128;
 /** clamp on the 1/256-ply history budget adjustment (`budgetHistTerm`) */
 export const BUDGET_HIST_MAX = 513;
@@ -800,7 +800,7 @@ export const BUDGET_SCORE_MAX = 1038;
  * of Ethereal 0e47e9b search and Clockwork 662c568 Worker::search, and aggressive deep floor cuts).
  * Features: Depth#Fractional_Plies, Futility_Pruning.
  */
-export const BUDGET_PRUNE_FLOOR = 445;
+export const BUDGET_PRUNE_FLOOR = 419;
 export const BUDGET_TIP_PROTECT = 366;
 export const BUDGET_FLOOR_HORIZON = 254;
 
@@ -973,7 +973,7 @@ export const CORR_GAMMA_CONT = 16;
 export const CORR_STEP_PAWN = 8;
 export const CORR_STEP_PIECE = 15;
 export const CORR_STEP_CONT = 21;
-export const CORR_HUBER = 123;
+export const CORR_HUBER = 138;
 
 // ---------------------------------------------------------------- time
 // Fractional constants use the uniform 1/4096 binary radix so tuning builds expose each as a standard UCI spin option.
