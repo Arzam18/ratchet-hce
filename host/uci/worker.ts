@@ -17,6 +17,7 @@ export type WorkerCommand =
   | { cmd: "tune"; id: number; value: number }
   | { cmd: "eval"; detail?: boolean; json?: boolean; quiet?: boolean }
   | { cmd: "timerecord"; on: boolean }
+  | { cmd: "softnodes"; on: boolean }
   | { cmd: "searchrecord"; on: boolean };
 
 interface WorkerInit {
@@ -243,6 +244,9 @@ port.on("message", (c: WorkerCommand) => {
     case "timerecord":
       timeRecord = c.on;
       break;
+    case "softnodes":
+      engine.setSoftNodes(c.on);
+      break;
     case "searchrecord":
       searchRecord = c.on;
       break;
@@ -252,5 +256,6 @@ port.on("message", (c: WorkerCommand) => {
 engine.setPosition(START_FEN, []);
 port.postMessage(`name RatchetHCE${engine.version ? ` ${engine.version}` : ""}`);
 if (engine.timeTrace() !== undefined) port.postMessage("timerecord");
+if (engine.softNodeCapable) port.postMessage("softnodes");
 if (engine.searchTrace() !== undefined) port.postMessage("searchrecord");
 port.postMessage("ready");

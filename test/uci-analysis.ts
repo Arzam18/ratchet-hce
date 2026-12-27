@@ -84,6 +84,7 @@ async function runAnalysisSuite(label: string, args: string[]): Promise<string> 
       uciLines.includes("option name MultiPV type spin default 1 min 1 max 256"),
       `${label}: missing MultiPV option`,
     );
+    assert(uciLines.includes("option name SoftNodes type check default false"), `${label}: missing SoftNodes option`);
 
     c.send("setoption name MultiPV value 3");
     c.send("position startpos");
@@ -127,8 +128,31 @@ async function runAnalysisSuite(label: string, args: string[]): Promise<string> 
     const clearedOut = await c.readUntil((l) => l.startsWith("bestmove "));
     assert(clearedOut[clearedOut.length - 1] !== "bestmove 0000", `${label}: searchmoves did not clear`);
 
+    // SoftNodes: `go nodes` completes the current iteration past the limit, matching across WASI and host
+    c.send("ucinewgame");
+    c.send("setoption name SoftNodes value true");
+    c.send("position startpos");
+    c.send("go nodes 1000");
+    const softOut = await c.readUntil((l) => l.startsWith("bestmove "));
+    const softInfos = softOut.filter((l) => l.startsWith("info depth "));
+    assert(softInfos.length >= 2, `${label}: SoftNodes emitted too few info lines`);
+    const lastSoft = /info depth (\d+) multipv 1 score cp (-?\d+) nodes (\d+) .* pv (\S+)/.exec(
+      softInfos[softInfos.length - 1],
+    );
+    const prevSoft = /info depth (\d+) multipv 1 score cp (-?\d+) nodes (\d+) /.exec(softInfos[softInfos.length - 2]);
+    assert(lastSoft !== null && prevSoft !== null, `${label}: malformed SoftNodes info line`);
+    const softNodesUsed = Number(lastSoft![3]);
+    assert(
+      Number(lastSoft![1]) === Number(prevSoft![1]) + 1 &&
+        Number(prevSoft![3]) < 1000 &&
+        softNodesUsed >= 1000 &&
+        softNodesUsed < 100000,
+      `${label}: SoftNodes did not stop cleanly after the iteration crossing 1000: ${softInfos.slice(-2).join(" | ")}`,
+    );
+    c.send("setoption name SoftNodes value false");
+
     // Capture all eval variants using each command's terminal sentinel line
-    const evalParts: string[] = [];
+    const evalParts: string[] = [`soft ${lastSoft![1]} ${lastSoft![2]} ${lastSoft![3]} ${softOut[softOut.length - 1]}`];
     c.send("position startpos moves e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6");
     c.send("eval");
     evalParts.push(...(await c.readUntil((l) => l.startsWith("eval cp "))));
@@ -149,11 +173,14 @@ async function runAnalysisSuite(label: string, args: string[]): Promise<string> 
 
 const wasiEval = await runAnalysisSuite("wasi", wasiArgs);
 const hostEval = await runAnalysisSuite("host", hostArgs);
-assert(wasiEval === hostEval, "WASI and host UCI eval outputs differ");
-assert(/^eval cp -?\d+\n/.test(wasiEval), `bare eval line changed: ${wasiEval.slice(0, 40)}`);
+assert(wasiEval === hostEval, "WASI and host UCI outputs differ");
+assert(
+  /^soft \d+ -?\d+ \d+ bestmove \S+\neval cp -?\d+\n/.test(wasiEval),
+  `uci output changed: ${wasiEval.slice(0, 60)}`,
+);
 
 const jsonLines = wasiEval.split("\n").filter((l) => l.startsWith('{"schema":1'));
 assert(jsonLines.length === 2, `expected 2 eval json lines, got ${jsonLines.length}`);
 for (const l of jsonLines) JSON.parse(l);
 
-console.log("ok   uci-analysis: MultiPV, searchmoves, bare eval, and WASI/host eval detail & json parity passed");
+console.log("ok   uci-analysis: MultiPV, searchmoves, SoftNodes, bare eval, and WASI/host parity passed");

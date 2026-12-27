@@ -146,6 +146,8 @@ interface Clocked {
   goClock(timeMs: number, incMs: number, movesToGo: number, moveTimeMs: number, depth: number): number;
   /** the node limit of the next goClock, which clears it */
   setNodeLimit?(nodes: number): void;
+  /** toggles SoftNodes: when non-zero, `go nodes` stops between completed iterations */
+  setSoftNodes?(on: number): void;
 }
 
 /** Called by the search to check for input; non-zero means input is waiting, so the search stops. */
@@ -400,6 +402,17 @@ export class Engine {
   setNodeLimit(nodes: number): void {
     if (!this.wasm.setNodeLimit) throw new Error("this build takes no node limit");
     this.wasm.setNodeLimit(nodes);
+  }
+
+  /** whether the build supports UCI SoftNodes */
+  get softNodeCapable(): boolean {
+    return this.wasm.setSoftNodes !== undefined;
+  }
+
+  /** toggles SoftNodes: when true, `go nodes` stops between completed iterations with a hard safety cap */
+  setSoftNodes(on: boolean): void {
+    if (!this.wasm.setSoftNodes) throw new Error("this build takes no soft node option");
+    this.wasm.setSoftNodes(on ? 1 : 0);
   }
 
   /** sizes the transposition table in megabytes */

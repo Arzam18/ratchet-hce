@@ -1191,12 +1191,16 @@ Used in: `params.ts` THREAT_WEAK_PAWN_MG; `pieces.ts` threats.
 
 ## Time_Management
 <!-- used-in -->
-Used in: `params.ts` TM_SHARE, TM_MTG_SHARE, TM_INC_MOVES, TM_SD_RESERVE_CAP; `time.ts` header, setNodeLimit.
+Used in: `params.ts` TM_SHARE, TM_MTG_SHARE, TM_INC_MOVES, TM_SD_RESERVE_CAP; `time.ts` header, setNodeLimit, setSoftNodes.
 <!-- /used-in -->
 - 1977, Chess 4.6 YRMOVE CTILTC, CTIMPM: the time per move is the time to the next control, less a reserve, over the
   moves left to it.
 - 1978, Gillogly, *Performance Analysis of the Technology Chess Program*, CMU-CS-78-189: from August 1972, Tech has one
   maximum time per move, reads the clock inside the tree, and drops an iteration the clock cuts short.
+- 2023-07-06, Stormphrax e22013c DatagenHardNodeLimit: each datagen search stops between iterations past a soft node
+  limit, with a fixed 8,388,608-node hard cap inside search.
+- 2024-01-03, Viridithas 070dbab SearchLimit::SoftNodes: soft node limit checked between iterations, with an 8x hard
+  node cap inside search.
 - 2024-03-11, Stockfish 23493de0 TimeManagement::init: in sudden death, the moves counted ahead fall with a low clock,
   one per 20 ms.
 - 2024-06-11, Ethereal 0e47e9b tm_init: in cyclic controls, ideal usage divides by moves to go plus a fixed pad (mtg + 5).
@@ -1206,6 +1210,8 @@ Used in: `params.ts` TM_SHARE, TM_MTG_SHARE, TM_INC_MOVES, TM_SD_RESERVE_CAP; `t
   limits.
 - 2026-08-13, Weiss c735b8f InitTimeManagement: in sudden death, 0.022 of the time left with 50 increments counted
   ahead, at most 0.2 of the clock; with moves to go, 0.7 over min(moves to go, 50).
+- 2026-08-29, Berserk f5aaf80 SOFT_NODES: UCI SoftNodes option turns `go nodes` into a soft between-iteration limit
+  with a 100x hard node cap inside search.
 - 2026-09-05, Stockfish 19 SearchManager::check_time: a node limit is tested at the periodic clock check.
 
 ## Time_Management#Premature_Termination

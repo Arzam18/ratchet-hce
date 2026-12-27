@@ -31,6 +31,7 @@ import {
   setHash,
   setMultiPv,
   setNodeLimit,
+  setSoftNodes,
   setState,
   timeTrace,
   version,
@@ -54,6 +55,7 @@ e.rootMove = rootMove;
 e.go = go;
 e.goClock = goClock;
 e.setNodeLimit = setNodeLimit;
+e.setSoftNodes = setSoftNodes;
 e.setHash = setHash;
 e.setMultiPv = setMultiPv;
 e.beginSearchMoves = beginSearchMoves;

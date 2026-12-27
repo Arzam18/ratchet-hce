@@ -19,6 +19,7 @@ disputed clone's row says so; a citation of it names the program it is assumed t
 | Berserk | cd20de83 | https://github.com/jhonnold/berserk | cd20de83f95bff9384f946aeeee76dfb826f54d6 | - |
 | Berserk | d7e1f05 | https://github.com/jhonnold/berserk | d7e1f0504589e3b89b43a424fb69d55e63eefda8 | - |
 | Berserk | f05f9dc | https://github.com/jhonnold/berserk | f05f9dc5261eb4ac0e667795507096c62617589e | - |
+| Berserk | f5aaf80 | https://github.com/jhonnold/berserk | f5aaf80d28826b99904d7b9d55d428bbc92d68ba | - |
 | Berserk | fe1363a | https://github.com/jhonnold/berserk | fe1363af6b5b3c2e27b6eb3916a409db49eaccb5 | - |
 | Blitz | 6.9 | Blitz69.zip, Hyatt's OCR of the printed listing, on the Chess Programming Wiki: https://www.chessprogramming.org/File:Blitz69.zip | sha256:98e7cdde7d3fcdd943c6d825235adbe21ac657c33853e289803088690a19b078 | - |
 | Caissa | 1.2 | https://github.com/Witek902/Caissa | 0af71b1dd76ce136c2c524ffd87f5fc2cb6d27e0 | 1.2 |
@@ -182,9 +183,11 @@ disputed clone's row says so; a citation of it names the program it is assumed t
 | Stormphrax | 50b7f891 | https://github.com/Ciekce/Stormphrax | 50b7f89110f08390903eba41bfe3a9da2e2f9538 | - |
 | Stormphrax | 54f892e3 | https://github.com/Ciekce/Stormphrax | 54f892e32233540b0d9450f7fc4c2c6b3957cefe | - |
 | Stormphrax | 699662e3 | https://github.com/Ciekce/Stormphrax | 699662e355152a38fda590b2bcc9ebd5b22a7c31 | - |
+| Stormphrax | e22013c | https://github.com/Ciekce/Stormphrax | e22013cad29b093e411257654c81ed31d94cfa7e | - |
 | Tech II | 614 | chess2.614, the PDP-10/its repo at f2d00b83: https://raw.githubusercontent.com/PDP-10/its/f2d00b83d7405c647547eb82e284aa66f3e3da69/src/rg/chess2.614 | sha256:7950713c1c5516899aa509b99cd6923247c209d7a2bbeb09895b0820a3f17c89 | - |
 | Toga II | 1.2.1a | https://github.com/zwegner/toga-mp | 8d2be3a8319266cc88d6bd5b823317675afc92e6 | - |
 | Velvet | 478d191 | https://github.com/mhonert/velvet-chess | 478d1917de74cc8461cf4d57153f821e5a888fd9 | - |
+| Viridithas | 070dbab | https://github.com/cosmobobak/viridithas | 070dbab3ce168346bafcae86728c98165c26700c | - |
 | Viridithas | 72c28e05 | https://github.com/cosmobobak/viridithas | 72c28e05178ab60bd1751cef75da0756855b26b7 | - |
 | Weiss | 073eda5 | https://github.com/TerjeKir/weiss | 073eda51162ee2bdc9b930520d993c516873d02c | - |
 | Weiss | 0d00a00 | https://github.com/TerjeKir/weiss | 0d00a00609309e8348284cb615b4f9a1899a69f0 | - |

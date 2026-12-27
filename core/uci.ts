@@ -60,6 +60,8 @@ export class UciEngine {
   goClock!: (timeMs: f64, incMs: f64, movesToGo: i32, moveTimeMs: f64, depth: i32) => i32;
   /** the node limit of the next goClock, which clears it */
   setNodeLimit!: (nodes: f64) => void;
+  /** toggles SoftNodes: when non-zero, `go nodes` stops between completed iterations */
+  setSoftNodes!: (on: i32) => void;
   setHash!: (mb: i32) => void;
   setMultiPv!: (n: i32) => void;
   beginSearchMoves!: () => void;
@@ -680,6 +682,7 @@ function setOption(): void {
   if (nameIs("hash") && !isNaN(value)) engine.setHash(<i32>value);
   if (nameIs("multipv") && !isNaN(value)) engine.setMultiPv(<i32>value);
   if (nameIs("timerecord")) timeRecord = valueTrue;
+  if (nameIs("softnodes")) engine.setSoftNodes(valueTrue ? 1 : 0);
 }
 
 function idName(): void {
@@ -712,6 +715,8 @@ function command(from: i32, to: i32): void {
     put("option name MultiPV type spin default 1 min 1 max 256");
     endLine();
     put("option name TimeRecord type check default false");
+    endLine();
+    put("option name SoftNodes type check default false");
     endLine();
     put("uciok");
     endLine();

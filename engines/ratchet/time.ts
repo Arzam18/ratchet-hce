@@ -169,6 +169,10 @@ export function noClock(): void {
 
 /** the node limit of the next goClock search, from a `go nodes`; negative for none */
 let nodeLimit: f64 = -1;
+/** whether `go nodes` stops between iterations (soft limit) rather than mid-search */
+let softNodes = false;
+/** hard node-cap multiplier under SoftNodes to stop search explosions */
+const SOFT_NODE_HARD_MUL: f64 = 100.0;
 
 /**
  * Sets the node limit of the next goClock search, which clears it at its end; negative for none. The search
@@ -183,6 +187,18 @@ export function setNodeLimit(nodes: f64): void {
 }
 
 /**
+ * Toggles UCI `SoftNodes`: when non-zero, `go nodes N` stops between completed iterations once nodes reach N,
+ * while mid-iteration checks enforce only a 100x hard cap against search explosions. Follows Berserk f5aaf80
+ * SOFT_NODES (`Limits.nodes = Limits.softNodes * 100`). Rejected: Viridithas 070dbab SearchLimit::SoftNodes
+ * (8x hard cap, which can abort deep aspiration re-searches mid-iteration) and Stormphrax e22013c
+ * DatagenHardNodeLimit (a fixed 8.4M constant that does not scale with N).
+ * Feature: Time_Management.
+ */
+export function setSoftNodes(on: i32): void {
+  softNodes = on != 0;
+}
+
+/**
  * Whether the search must stop now: the host has input waiting, its node limit
  * is reached, or the hard limit has passed.
  */
@@ -191,9 +207,12 @@ export function mustStop(nodes: f64): bool {
     traceRule = RULE_HOST;
     return true;
   }
-  if (nodeLimit >= 0 && nodes >= nodeLimit) {
-    traceRule = RULE_NODES;
-    return true;
+  if (nodeLimit >= 0) {
+    const cap = softNodes ? nodeLimit * SOFT_NODE_HARD_MUL : nodeLimit;
+    if (nodes >= cap) {
+      traceRule = RULE_NODES;
+      return true;
+    }
   }
   if (!timed) return false;
   const elapsed = hostClock(nodes) - start;
