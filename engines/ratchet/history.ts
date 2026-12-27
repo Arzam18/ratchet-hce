@@ -12,7 +12,7 @@
  * by newGame; a fresh go() empties them too, so a node signature starts clean.
  *
  * Features: Killer_Heuristic, History_Heuristic, Threat_History, Pawn_History.
- * Features: History_Heuristic#Continuation_History, History_Heuristic#Capture_History.
+ * Features: Continuation_History, Capture_History.
  */
 import { BISHOP, KING, KNIGHT, MAX_PLY, PAWN, QUEEN, ROOK, moveFrom, moveTo } from "../../core/constants";
 import { bb, hash, side } from "../../core/position";
@@ -110,7 +110,7 @@ export function clearHistory(): void {
 
 /**
  * The set that keys capture history: attackedAt, or 0 when CAPTURE_THREATS is off.
- * Feature: History_Heuristic#Capture_History.
+ * Feature: Capture_History.
  */
 @inline export function captureThreatsAt(p: i32): u64 {
   return CAPTURE_THREATS == 0 ? 0 : attackedAt(p);

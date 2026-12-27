@@ -176,7 +176,7 @@ export const KING_AREA = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() 
 /**
  * by color and its king's file: the king's flank, files a to d, c to f or e to h, on the color's first five ranks
  * (Clockwork 641d9f5 king_flank). Not taken: Stockfish 11 KingFlank, three files wide for a king on
- * an edge file. Feature: King_Safety#Square_Control.
+ * an edge file. Feature: King_Safety#Attacking_King_Zone.
  */
 export const KING_FLANK = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 16));
 
@@ -497,7 +497,7 @@ export let kingSafetyEg = 0;
  * Stash 37 evaluate_safety's UnsafeCheck. It counts from two attackers, or one with an enemy queen.
  * The king's flank adds four counts to the sum (Clockwork bedb1e8 evaluate_king_safety) and returns a
  * penalty that needs no attacker on the area, packed, the color's own view
- * (Stockfish 11 FlankAttacks). Features: King_Safety#Attacking_King_Zone, King_Safety#Square_Control.
+ * (Stockfish 11 FlankAttacks). Feature: King_Safety#Attacking_King_Zone.
  */
 @inline function kingSafety(us: i32, occ: u64, kingSq: i32): i32 {
   const them = us ^ 1;
@@ -607,7 +607,7 @@ function kingSafetyAttack(
  * passed defendedSquares/unsafeSquares/forward_file_bb, Arasan 1.0 ROOK_BEHIND_PP), rook behind (Weiss c735b8f
  * EvalPassedPawns), enemy major behind (Sirius idea, no constants taken), and rule of the square (Weiss 3e95de9
  * PassedSquare, vendor/cpw/pages/Rule_of_the_Square.wiki). Rejected: extra rookAttacks calls inside the passer loop.
- * Features: Passed_Pawn, Tarrasch_Rule, Rule_of_the_Square.
+ * Features: Passed_Pawn, Tarrasch_Rule, Unstoppable_Passer.
  */
 @inline function passers(cached: bool, us: i32, mine: u64, occ: u64, theirKing: i32): i32 {
   const them = us ^ 1;

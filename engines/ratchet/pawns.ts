@@ -341,7 +341,7 @@ export function kingPawnScratch(wk: i32, bk: i32): i32 {
   v += S(PAWN_DOUBLED_MG, PAWN_DOUBLED_EG) * <i32>popcnt(ours & (ours << 8));
   v += S(PAWN_DOUBLED2_MG, PAWN_DOUBLED2_EG) * <i32>popcnt(ours & (ours << 16));
 
-  // blocked pawns on relative ranks 5 and 6, Stockfish 7225d254 BlockedPawn. Feature: Pawn_Rams_(Bitboards).
+  // blocked pawns on relative ranks 5 and 6, Stockfish 7225d254 BlockedPawn. Feature: Blocked_Pawns.
   const blocked = ours & (us == 0 ? theirs >> 8 : theirs << 8);
   if (blocked) {
     const r5 = us == 0 ? RANK_1 << 32 : RANK_1 << 24;

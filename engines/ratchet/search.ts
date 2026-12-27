@@ -668,7 +668,7 @@ export function setKnownCheck(chk: bool, key: u64): void {
  * continuation average-base decay (Ethereal 0e47e9b update_history, Stash 93a6d5f update_piece_hist_entry), while
  * Tier 2 (`pawn`, `c4`, `c6`) learns the clamped-logit residual on the unified 6-table sum `s6` read by ordering,
  * pruning, and LMR via EMA normalization. Not taken: independent per-table gravity on Tier 2 and Tier-1 logit updates.
- * Features: History_Heuristic, Threat_History, Pawn_History, History_Heuristic#Continuation_History.
+ * Features: History_Heuristic, Threat_History, Pawn_History, Continuation_History.
  */
 function rewardQuiet(m: i32, bonus: i32, threats: u64, cm: i32, fm: i32, f4: i32, f6: i32): void {
   if (isDefined(SHADOW)) {
@@ -770,7 +770,7 @@ function rewardCont(pt: i32, cm: i32, fm: i32, f4: i32, f6: i32, bonus: i32): vo
 /**
  * Moves the continuation entries of the parent's move by `bonus`: the rows are the moves 1, 2, 4 and 6 plies before
  * that move (Stockfish 11 update_continuation_histories on ss-1). The caller has checked that the parent's move is
- * quiet. Feature: History_Heuristic#Continuation_History.
+ * quiet. Feature: Continuation_History.
  */
 function rewardPrior(p: i32, bonus: i32): void {
   rewardCont(
@@ -800,7 +800,7 @@ let knownCheck = false;
  * bonus to it and a malus to each move of its kind tried before it; captures
  * tried before it lose either way. A quiet that cut as the only quiet tried at
  * depth 3 or less leaves the quiet histories alone (Ethereal 0e47e9b update_quiet_histories).
- * Features: Killer_Heuristic, History_Heuristic, History_Heuristic#History_Maluses, History_Heuristic#Capture_History.
+ * Features: Killer_Heuristic, History_Heuristic, History_Heuristic#History_Maluses, Capture_History.
  */
 function updateHistories(best: i32, depth: i32, bonusDepth: i32, p: i32, quiets: i32, captures: i32): void {
   const bonus = bonusAt(bonusDepth);
@@ -1075,7 +1075,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
           killers[p] = cutMove;
         }
         // the parent's early quiet move is refuted from the table, Stockfish 11 search.
-        // Feature: History_Heuristic#Continuation_History.
+        // Feature: Continuation_History.
         const prior = ssQuietNumber[p + SS - 1];
         if (HIST_PRIOR_MALUS != 0 && prior >= 1 && prior <= 2) rewardPrior(p, -malusAt(d + 1));
       }
@@ -1894,7 +1894,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
           }
         }
         // a quiet's continuation history takes a re-search that failed low or high, Clockwork 641d9f5 Worker::search.
-        // Feature: History_Heuristic#Continuation_History.
+        // Feature: Continuation_History.
         if (
           reSearch &&
           !noisy &&
@@ -2024,7 +2024,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
   if (best >= beta) {
     updateHistories(bestMove, d, d + (best - beta >= HIST_DEEP_MARGIN ? 1 : 0), p, quiets, captures);
     // the parent's first move, a quiet, is refuted here, Stockfish 11 update_all_stats.
-    // Feature: History_Heuristic#Continuation_History.
+    // Feature: Continuation_History.
     if (HIST_PRIOR_MALUS != 0 && ssQuietNumber[p + SS - 1] == 1) rewardPrior(p, -malusAt(d + 1));
   } else if (
     !bestMove &&
@@ -2033,7 +2033,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
     ssQuietNumber[p + SS - 1] != 0
   ) {
     // no move raised alpha: the parent's quiet move caused the fail low, Stockfish 8fd34d77 search.
-    // Feature: History_Heuristic#Continuation_History.
+    // Feature: Continuation_History.
     rewardPrior(p, bonusAt(d));
   } else if (HIST_ALPHA_BONUS != 0 && bestMove && !isNoisy(bestMove)) raiseHistories(bestMove, d, p, quiets);
   const bound = best >= beta ? BOUND_LOWER : bestMove ? BOUND_EXACT : BOUND_UPPER;

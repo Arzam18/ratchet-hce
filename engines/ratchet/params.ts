@@ -101,7 +101,7 @@ export const PAWN_ISOLATED_OPEN_MG = -12;
 export const PAWN_ISOLATED_OPEN_EG = -51;
 /**
  * A pawn rammed against an enemy pawn on relative ranks 5 and 6,
- * Stockfish 7225d254 BlockedPawn. Feature: Pawn_Rams_(Bitboards).
+ * Stockfish 7225d254 BlockedPawn. Feature: Blocked_Pawns.
  */
 export const PAWN_BLOCKED_5_MG = -2;
 export const PAWN_BLOCKED_5_EG = -20;
@@ -447,7 +447,7 @@ export const SAFETY_OFFSET_EG = -72;
 /**
  * per flank square the enemy attacks, and per one it attacks twice, in the safety sum; Clockwork bedb1e8's four
  * KS_FLANK weights in its sum. Not taken: Stockfish 11 Evaluation::king's one count, squared, inside its king danger,
- * since this sum is squared whole. Feature: King_Safety#Square_Control.
+ * since this sum is squared whole. Feature: King_Safety#Attacking_King_Zone.
  */
 export const SAFETY_FLANK_ATTACK_MG = 15;
 export const SAFETY_FLANK_ATTACK_EG = -2;
@@ -460,7 +460,7 @@ export const SAFETY_FLANK_DEFENSE2_MG = -18;
 export const SAFETY_FLANK_DEFENSE2_EG = 12;
 /**
  * a penalty outside the sum, so it counts before two attackers reach the king's area: per attacked flank square,
- * with a square attacked twice counted twice; Stockfish 11 FlankAttacks. Feature: King_Safety#Square_Control.
+ * with a square attacked twice counted twice; Stockfish 11 FlankAttacks. Feature: King_Safety#Attacking_King_Zone.
  */
 export const FLANK_ATTACK_MG = -8;
 export const FLANK_ATTACK_EG = -4;
@@ -527,7 +527,7 @@ export const PASSED_DEFENDED_STOP_ATT_MG = 5;
 export const PASSED_DEFENDED_STOP_ATT_EG = 8;
 /**
  * Rule of the square for an uncatchable passer in pawn endings, Weiss 3e95de9
- * PassedSquare (CPW Rule_of_the_Square). Feature: Rule_of_the_Square.
+ * PassedSquare (CPW Rule_of_the_Square). Feature: Unstoppable_Passer.
  */
 export const PASSED_SQUARE_EG = 148;
 
@@ -869,7 +869,7 @@ export const HIST_DEEP_MARGIN = 54;
  * 1: capture history is also indexed by whether the opponent attacks the capture's from square and its to square
  * (Ethereal b0e3d52 underlying_capture_history). Each node that scores a capture then makes its attacked squares, a
  * quiescence node too. 0: by piece, square and victim alone, the first quarter of the table.
- * Features: History_Heuristic#Capture_History, Threat_History.
+ * Features: Capture_History, Threat_History.
  */
 export const CAPTURE_THREATS = 1;
 
@@ -877,7 +877,7 @@ export const CAPTURE_THREATS = 1;
  * 1: the move six plies back joins the unified 6-table quiet score read by ordering, pruning, and LMR, and takes
  * residual updates (Clockwork 3dd022c History::get_conthist and update_quiet_stats); 0 turns it off.
  * Stockfish 7cdd5e89 update_continuation_histories gives this table a smaller independent bonus, the form not taken.
- * Feature: History_Heuristic#Continuation_History.
+ * Feature: Continuation_History.
  */
 export const CONT6 = 1;
 
@@ -895,13 +895,13 @@ export const HIST_MALUS_MAX = 707;
  * 1: a fail high, or a TT cut on a lower bound, takes the malus of depth + 1 from the continuation entries of the
  * parent's move, when that move is quiet and was the first one played at its node (at a TT cut: the first or second).
  * Stockfish 11 update_all_stats' and search's "extra penalty". 0 turns it off. Stockfish also counts the parent's
- * first killer. Feature: History_Heuristic#Continuation_History.
+ * first killer. Feature: Continuation_History.
  */
 export const HIST_PRIOR_MALUS = 1;
 /**
  * From this depth, or at any depth at a PV node, a node where no move raised alpha gives the bonus to the continuation
  * entries of the parent's quiet move, which caused the fail low (Stockfish 8fd34d77 search; Stockfish 11 search's
- * depth 3). 0 turns it off. Feature: History_Heuristic#Continuation_History.
+ * depth 3). 0 turns it off. Feature: Continuation_History.
  */
 export const HIST_PRIOR_BONUS_DEPTH = 3;
 /**

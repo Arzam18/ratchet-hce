@@ -121,7 +121,7 @@ export let pickedHist = 0;
 
 /**
  * a capture's index in captureHist; `threats` is captureThreatsAt of its node, whose bits for the from and to squares
- * join the index (Ethereal b0e3d52 underlying_capture_history). Feature: History_Heuristic#Capture_History.
+ * join the index (Ethereal b0e3d52 underlying_capture_history). Feature: Capture_History.
  */
 @inline export function captureIndex(m: i32, threats: u64): i32 {
   const from = moveFrom(m);
@@ -171,7 +171,7 @@ export let pickedHist = 0;
  * 10 MovePicker::score<QUIETS>) plus the 6-ply (Clockwork 3dd022c History::get_conthist) plus pawn
  * history (Stockfish b0658f09 MovePicker::score<QUIETS>, Weiss 20c95ce GetQuietHistory); `cm`, `fm`, `f4` and `f6`
  * are -1 when there is no such move, and `threats` is the node's attacked squares.
- * Features: History_Heuristic, Threat_History, History_Heuristic#Continuation_History, Pawn_History.
+ * Features: History_Heuristic, Threat_History, Continuation_History, Pawn_History.
  */
 @inline export function quietScore(m: i32, cm: i32, fm: i32, f4: i32, f6: i32, threats: u64): i32 {
   const promo = movePromo(m);
