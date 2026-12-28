@@ -358,7 +358,7 @@ Used in: `params.ts` TM_FALL_BASE; `time.ts` header.
 
 ## Fifty-move_Eval_Scaling
 <!-- used-in -->
-Used in: `search.ts` search.
+Used in: `search.ts` HM_TT_KEYS, search.
 <!-- /used-in -->
 - 1974-08, CHESS 4.0, as its authors' notes in Hayes & Levy, *The World Computer Chess Championship, Stockholm 1974*,
   1976, p. 86, describe it: pulls the score toward the draw value as the fifty-move limit nears.
@@ -1008,7 +1008,7 @@ Used in: `params.ts` SE_DEPTH, SE_SEARCH_ADD, SE_DOUBLE_MARGIN, SE_TRIPLE_MARGIN
 
 ## Static_Evaluation_Correction_History
 <!-- used-in -->
-Used in: `correction.ts` header, correction, update, updateCorrection; `params.ts` CORR_MAX, CORR_CONT, CORR_GAMMA_PAWN; `search.ts` search; `state.ts` pawnKey, nonPawnKey, minorKey, majorKey.
+Used in: `correction.ts` header, correction, update, updateCorrection; `params.ts` CORR_MAX, CORR_CONT, CORR_GAMMA_PAWN; `search.ts` bareKing, search; `state.ts` pawnKey, nonPawnKey, minorKey, majorKey.
 <!-- /used-in -->
 - 2023-10-27, Caissa 403c8ad4 matScoreCorrection: keeps a running average of search score minus static eval per
   material balance and adds half of it to later static evaluations.

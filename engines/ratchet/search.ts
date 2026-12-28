@@ -599,6 +599,34 @@ export function hostScore(s: i32): i32 {
 
 // ---------------------------------------------------------------- helpers
 
+/**
+ * Halfmove-clock Zobrist bucket keys for TT lookups and stores from halfmove 13 onward (adapting Stockfish 1188141a
+ * adjust_key50 and Viridithas f1eef6b HM_CLOCK_KEYS to 16-ply buckets aligned with Ratchet's `halfmove > 12`
+ * damping onset). Leaves raw `hash` intact for repetitions and `evalCache` while separating fifty-move-damped TT
+ * scores across reversible-ply buckets so stale low-clock entries do not outscore damped progress lines. Rejected:
+ * Stockfish bae019b5's `halfmove < 90` guard alone, and storing `hmBucket` inside a single TT slot (which shadows
+ * deeper intra-search transpositions across bucket boundaries). Feature: Fifty-move_Eval_Scaling.
+ */
+const HM_TT_KEYS: StaticArray<u64> = [
+  0xd09d07b2aff4f561, 0xf6a704da18737413, 0xc2d9c2414e292d0d, 0xe4c71ae84f72d2f2,
+  0x5f3a2a1d9db0383a, 0xc098d4fec3c04733, 0xd1484e63dd6f7453, 0x88fa2ab6b0d0808e,
+];
+
+/** TT probe and store key with 16-ply halfmove bucketing past halfmove 12 */
+@inline function ttKey(h: u64): u64 {
+  return halfmove <= 12 ? h : h ^ HM_TT_KEYS[min(7, (halfmove - 13) >> 4)];
+}
+
+/**
+ * Whether either side holds only its king (KXK / KBNK / KPK mop-up or bitbase): those endings use dedicated exact or
+ * monotonic scores and keep constant pawn/major keys, so skipping correction history avoids saturating noise against
+ * the mop-up gradient (Ratchet's own guard; rejected: applying correction history uniformly in bare-king endings).
+ * Feature: Static_Evaluation_Correction_History.
+ */
+@inline function bareKing(): bool {
+  return bb[0] == bb[KING] || bb[8] == bb[8 | KING];
+}
+
 /** a mate score made relative to this node, for the TT */
 @inline function scoreToTT(s: i32, p: i32): i32 {
   if (<u32>(s + (MATE_IN_MAX - 1)) <= <u32>(2 * (MATE_IN_MAX - 1))) return s;
@@ -606,13 +634,16 @@ export function hostScore(s: i32): i32 {
 }
 
 /**
- * A TT score made relative to the root. A mate further away than the fifty-move
- * count allows is returned as the best non-mate score (Stockfish 5ae195ee value_from_tt). Feature: Score#Mate_Scores.
+ * A TT score made relative to the root. A mate further away than the fifty-move count allows returns `EVAL_NONE` so
+ * callers keep `tMove` and `rawEval` without taking a cutoff or substituting the score (Ratchet's own guard; rejected:
+ * Stockfish 5ae195ee value_from_tt clamping to `MATE_IN_MAX - 1`, which beats winning non-mate lines and leaks past
+ * `abs(best) < MATE_IN_MAX` into `updateCorrection` and parent TT entries when no Syzygy TB band exists).
+ * Feature: Score#Mate_Scores.
  */
 @inline function scoreFromTT(s: i32, p: i32): i32 {
   if (<u32>(s + (MATE_IN_MAX - 1)) <= <u32>(2 * (MATE_IN_MAX - 1))) return s;
-  if (s > 0) return MATE - s > 100 - halfmove ? MATE_IN_MAX - 1 : s - p;
-  return MATE + s > 100 - halfmove ? -MATE_IN_MAX + 1 : s + p;
+  if (s > 0) return MATE - s > 100 - halfmove ? EVAL_NONE : s - p;
+  return MATE + s > 100 - halfmove ? EVAL_NONE : s + p;
 }
 
 /**
@@ -830,6 +861,7 @@ function updateHistories(best: i32, depth: i32, bonusDepth: i32, p: i32, quiets:
 @inline function ttAdjustedEval(evalScore: i32, hit: bool, tBound: i32, tScore: i32): i32 {
   if (
     hit &&
+    tScore != EVAL_NONE &&
     halfmove < 90 &&
     (tBound == BOUND_EXACT || (tBound == BOUND_LOWER ? tScore > evalScore : tScore < evalScore))
   ) {
@@ -1040,7 +1072,8 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
 
   const check = hash == knownCheckKey ? knownCheck : inCheck();
   const excl = excludedAt[p];
-  const tt = ttProbe(excl ? hash ^ (<u64>excl * EXCLUDED_MIX) : hash);
+  const key = ttKey(excl ? hash ^ (<u64>excl * EXCLUDED_MIX) : hash);
+  const tt = ttProbe(key);
   if (isDefined(STATS)) statHit(statBin(S_TT_PROBE, d), tt != 0);
   let tMove = 0;
   let tScore = 0;
@@ -1051,6 +1084,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
     // Feature: Transposition_Table#Transposition_Table_Cutoffs.
     if (
       !pvNode &&
+      tScore != EVAL_NONE &&
       ttEntryDepth(tt) >= ttDepth &&
       halfmove < 90 &&
       boundCuts(ttEntryBound(tt), tScore, alpha, beta) &&
@@ -1093,10 +1127,12 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
   let raw = EVAL_NONE;
   let pruneEval = EVAL_NONE;
   let improving = false;
+  let bk = false;
   if (!check) {
+    bk = bareKing();
     const te = tt != 0 ? ttEntryEval(tt) : EVAL_NONE;
     raw = te != EVAL_NONE ? te : evalCached();
-    staticEval = raw + correction(side, contSlot(ssCont[p + SS - 1], ssCont[p + SS - 2]));
+    staticEval = bk ? raw : raw + correction(side, contSlot(ssCont[p + SS - 1], ssCont[p + SS - 2]));
     // fifty-move damping outside evalCached and ttEval, Weiss a7d7783 CorrectEval (Stockfish 3af083a7).
     // Feature: Fifty-move_Eval_Scaling.
     if (halfmove > 12) {
@@ -1390,7 +1426,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
     const probcutBeta = beta + PROBCUT_MARGIN;
     const pcChildBudget = budget - (PROBCUT_REDUCTION << 8);
     const pcTtDepth = max(1, pcChildBudget >> TT_DEPTH_SHIFT);
-    if (!(tt != 0 && ttEntryDepth(tt) >= pcTtDepth && tScore < probcutBeta)) {
+    if (!(tt != 0 && tScore != EVAL_NONE && ttEntryDepth(tt) >= pcTtDepth && tScore < probcutBeta)) {
       const bar = probcutBeta - staticEval;
       const base = p * MAX_MOVES;
       const e = generateCaptures(MOVES, base);
@@ -1426,7 +1462,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
             if (!stopped && excl == 0) runEntryShadow(SH_PROBCUT, p, 0, budget, alpha, beta, cutNode, v, pruneEval);
           }
           ttStore(
-            excl ? hash ^ (<u64>excl * EXCLUDED_MIX) : hash,
+            key,
             m,
             scoreToTT(v, p),
             raw,
@@ -2060,6 +2096,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
       const noisyBest = bestMove != 0 && isNoisy(bestMove);
       const mateBest = abs(best) >= MATE_IN_MAX;
       const upd =
+        !bk &&
         excl == 0 &&
         !mateBest &&
         !noisyBest &&
@@ -2079,6 +2116,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
   // Feature: Static_Evaluation_Correction_History.
   if (
     !check &&
+    !bk &&
     excl == 0 &&
     abs(best) < MATE_IN_MAX &&
     !(bestMove && isNoisy(bestMove)) &&
@@ -2086,7 +2124,7 @@ export function search(alpha: i32, beta: i32, budget: i32, cutNode: bool): i32 {
     !(bound == BOUND_UPPER && best >= staticEval)
   ) updateCorrection(side, d, best - staticEval, contSlot(cm, fm));
   ttStore(
-    excl ? hash ^ (<u64>excl * EXCLUDED_MIX) : hash,
+    key,
     bestMove,
     scoreToTT(best, p),
     raw,
@@ -2143,13 +2181,14 @@ function qsearch(alpha: i32, beta: i32): i32 {
   const check = hash == knownCheckKey ? knownCheck : inCheck();
   if (p >= PLY_GUARD) return check ? 0 : evalCached();
 
-  const tt = ttProbe(hash);
+  const key = ttKey(hash);
+  const tt = ttProbe(key);
   if (isDefined(STATS)) statHit(S_TT_QS + Q_PROBE, tt != 0);
   let tScore = 0;
   let ttPvFlag = pvNode;
   if (tt != 0) {
     tScore = scoreFromTT(ttEntryScore(tt), p);
-    if (!pvNode && halfmove < 90 && boundCuts(ttEntryBound(tt), tScore, alpha, beta)) {
+    if (!pvNode && tScore != EVAL_NONE && halfmove < 90 && boundCuts(ttEntryBound(tt), tScore, alpha, beta)) {
       if (isDefined(STATS)) statHit(S_TT_QS + ttEntryBound(tt), ttEntryDepth(tt) > 0);
       return tScore;
     }
@@ -2161,7 +2200,7 @@ function qsearch(alpha: i32, beta: i32): i32 {
   if (!check) {
     const te = tt != 0 ? ttEntryEval(tt) : EVAL_NONE;
     raw = te != EVAL_NONE ? te : evalCached();
-    best = raw + correction(side, contSlot(ssCont[p + SS - 1], ssCont[p + SS - 2]));
+    best = bareKing() ? raw : raw + correction(side, contSlot(ssCont[p + SS - 1], ssCont[p + SS - 2]));
     if (halfmove > 12) {
       const d = best * (256 - halfmove);
       best = (d + ((d >> 31) & 255)) >> 8;
@@ -2250,7 +2289,7 @@ function qsearch(alpha: i32, beta: i32): i32 {
       }
     }
   }
-  ttStore(hash, bestMove, scoreToTT(best, p), raw, 0, best >= beta ? BOUND_LOWER : BOUND_UPPER, ttPvFlag);
+  ttStore(key, bestMove, scoreToTT(best, p), raw, 0, best >= beta ? BOUND_LOWER : BOUND_UPPER, ttPvFlag);
   return best;
 }
 
@@ -2327,7 +2366,7 @@ function searchRoot(alpha: i32, beta: i32, budget: i32): i32 {
     }
   }
   const check = inCheck();
-  const tt = ttProbe(hash);
+  const tt = ttProbe(ttKey(hash));
   let tMove = mpvSeedMove;
   if (tMove == 0 && tt != 0) {
     const rawM = ttEntryMove(tt);
@@ -2342,7 +2381,7 @@ function searchRoot(alpha: i32, beta: i32, budget: i32): i32 {
   if (!check) {
     const te = tt != 0 ? ttEntryEval(tt) : EVAL_NONE;
     raw = te != EVAL_NONE ? te : evalCached();
-    staticEval = raw + correction(side, contSlot(-1, -1));
+    staticEval = bareKing() ? raw : raw + correction(side, contSlot(-1, -1));
     if (halfmove > 12) {
       const dm = staticEval * (256 - halfmove);
       staticEval = (dm + ((dm >> 31) & 255)) >> 8;
@@ -2692,7 +2731,7 @@ export function searchTrace(field: i32): f64 {
     case 0:
       return inCheck() ? <f64>EVAL_NONE : <f64>hostScore(evaluateScratch());
     case 1:
-      return inCheck() ? <f64>EVAL_NONE : <f64>hostScore(correction(side, -1));
+      return inCheck() ? <f64>EVAL_NONE : bareKing() ? 0 : <f64>hostScore(correction(side, -1));
     case 2:
       return <f64>quietHistMeanNow();
     case 3:

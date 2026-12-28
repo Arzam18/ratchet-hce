@@ -122,6 +122,7 @@ disputed clone's row says so; a citation of it names the program it is assumed t
 | Stockfish | 19 | https://github.com/official-stockfish/Stockfish | edb0d9db6731067ec50ce619ff372b463bc4dd5d | sf_19 |
 | Stockfish | 16836f39 | https://github.com/official-stockfish/Stockfish | 16836f39b295ec635c9883498400f7006ac2869f | - |
 | Stockfish | 16acf577 | https://github.com/official-stockfish/Stockfish | 16acf57773ca4558b60ac4af4bc5ad16998df686 | - |
+| Stockfish | 1188141a | https://github.com/official-stockfish/Stockfish | 1188141aa78d01c361582daaa73de5154b6d09b1 | - |
 | Stockfish | 18b08096 | https://github.com/official-stockfish/Stockfish | 18b08096399c0e316baa1999f8cc6ce56bc7f616 | - |
 | Stockfish | 1d09ee70 | https://github.com/official-stockfish/Stockfish | 1d09ee70f7da1f9aa60c7ff97a35881327f69a03 | - |
 | Stockfish | 2161d8b0 | https://github.com/official-stockfish/Stockfish | 2161d8b0b3df48db419a25e3bc626c21eb062d75 | - |
@@ -192,6 +193,7 @@ disputed clone's row says so; a citation of it names the program it is assumed t
 | Velvet | 478d191 | https://github.com/mhonert/velvet-chess | 478d1917de74cc8461cf4d57153f821e5a888fd9 | - |
 | Viridithas | 070dbab | https://github.com/cosmobobak/viridithas | 070dbab3ce168346bafcae86728c98165c26700c | - |
 | Viridithas | 72c28e05 | https://github.com/cosmobobak/viridithas | 72c28e05178ab60bd1751cef75da0756855b26b7 | - |
+| Viridithas | f1eef6b | https://github.com/cosmobobak/viridithas | f1eef6b3c9ac3a58d3dfd86270c4b22bc30ea716 | - |
 | Weiss | 073eda5 | https://github.com/TerjeKir/weiss | 073eda51162ee2bdc9b930520d993c516873d02c | - |
 | Weiss | 0d00a00 | https://github.com/TerjeKir/weiss | 0d00a00609309e8348284cb615b4f9a1899a69f0 | - |
 | Weiss | 11a0f72 | https://github.com/TerjeKir/weiss | 11a0f72052eec6d8c02e5a11a99658e42c18bbe4 | - |
