@@ -43,7 +43,7 @@
  *       [--alpha <a>] [--epochs <n>] [--patience <n>] [--cosine] [--l2 <x>] [--score-weight <w>]
  *       [--passes <n>] [--grow <steps>] [--from <values.json>] [--k <K>] [--hold <prefixes>]
  *                                                           a run: K, the optimizer, the rounded values verified
- *                                                           through the adapter; tmp/texel/runs/ and results/tuning.md.
+ *                                                           through the adapter; saved under tmp/texel/runs/.
  *                                                           local saves its values after every pass, so a stopped
  *                                                           run keeps them, and --from resumes from them
  *
@@ -66,7 +66,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { localEnv, optionalEnv } from "../../bench/local-env.ts";
+import { optionalEnv } from "../../bench/local-env.ts";
 import { Engine } from "../../host/wasm.ts";
 import {
   type Position,
@@ -569,14 +569,6 @@ async function cmdTraceOrTune(kind: "trace" | "tune"): Promise<void> {
     writeFileSync(join(runs, `${id}.json`), `${JSON.stringify(result, null, 2)}\n`);
     writeFileSync(join(runs, `${id}.values.json`), `${JSON.stringify(values, null, 2)}\n`);
     console.log(`${join(runs, id)}.json; values for write: ${join(runs, id)}.values.json`);
-    const commit = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: REPO, encoding: "utf8" }).stdout.trim();
-    // the testing platform's results tool writes the row into the worktree it is started in
-    const r = spawnSync(
-      "bun",
-      [join(localEnv("BENCH"), "tools", "results.ts"), "tuning", m.map.subject, commit, result.protocol],
-      { cwd: REPO, input: JSON.stringify(result), encoding: "utf8" },
-    );
-    if (r.status !== 0) console.error(`results.ts tuning failed: ${r.stderr}`);
   }
   await adapter.close();
 }

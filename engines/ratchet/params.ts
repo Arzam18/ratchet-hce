@@ -1,7 +1,7 @@
 /**
  * Every tunable constant of the Ratchet engine, the one file the Texel and SPSA maps
- * point at. Scores are in the engine's unit, a quarter centipawn (eval.ts
- * UNITS_PER_CP), so the hand-seeded middlegame pawn is 400.
+ * point at. Scores are in centipawns (eval.ts UNITS_PER_CP = 1), so a middlegame pawn
+ * is about 100.
  *
  * A constant taken from another engine is converted by that engine's middlegame
  * pawn and labeled with it, as a seed: SPSA retunes the search margins after each
@@ -10,59 +10,62 @@
 
 // ---------------------------------------------------------------- eval
 
-/** material by piece type (none, P, N, B, R, Q, K), middlegame and endgame; hand-seeded, Texel-tuned */
-export const MAT_MG: StaticArray<i32> = [0, 267, 1757, 1460, 2014, 4376, 0];
-export const MAT_EG: StaticArray<i32> = [0, 700, 2463, 2508, 4596, 8075, 0];
+/** material by piece type (none, P, N, B, R, Q, K), middlegame and endgame; single material anchor */
+export const MAT_MG: StaticArray<i32> = [0, 79, 448, 594, 663, 1222, 0];
+export const MAT_EG: StaticArray<i32> = [0, 316, 812, 953, 1543, 2641, 0];
 
 /**
  * The side to move's bonus, added as a (middlegame, endgame) pair before the
  * blend (Stash 37 Initiative). Feature: Tempo.
  */
-export const TEMPO_MG = 119;
-export const TEMPO_EG = 180;
+export const TEMPO_MG = 30;
+export const TEMPO_EG = 41;
 
 /**
  * KXK mop-up, vendor/cpw/pages/Mop-up_Evaluation.wiki: per step of the bare
  * king's center distance, and per step the kings close.
  */
-export const MOPUP_EDGE = 80;
-export const MOPUP_CLOSE = 32;
+export const MOPUP_EDGE = 20;
+export const MOPUP_CLOSE = 8;
 /**
- * KBNK: per step the bare king nears a corner of the bishop's color (eval.ts cornerDistance). Twice MOPUP_EDGE, so a
- * step along an edge toward that corner gains even where the edge term falls
+ * KBNK: fixed known-win base (independent of 4v4-pawn-centered MAT_EG, placing KBNK above KBNvKP and below
+ * KBNPK/KRK/KBBK/KQK) and per-step corner bonus for the bishop's color (eval.ts cornerDistance; Stash 37
+ * eval_kbnk uses 100 per step with no center-distance term). Feature: KBNK_Endgame.
  */
-export const MOPUP_CORNER = 160;
+export const KBNK_WIN = 700;
+export const MOPUP_CORNER = 100;
 /**
- * Known-win score for a bitbase-won KPK ending (kpk.ts): base bonus added to MAT_EG[PAWN], per relative rank of the
- * pawn, and per step the strong king nears the pawn's stop square (Stockfish 15 Endgame<KPK> and Stash 37 eval_kpk).
- * Scaled below Ratchet's KRvK and KNPvK evals because Ratchet has no separate known-win score band. Feature: KPK.
+ * Known-win score for a bitbase-won KPK ending (kpk.ts): fixed base (independent of 4v4-pawn-centered MAT_EG[PAWN]),
+ * per relative rank of the pawn, and per step the strong king nears the pawn's stop square (Stockfish 15 Endgame<KPK>
+ * and Stash 37 eval_kpk). Scaled below Ratchet's KNPvK, KBPvK, KBNvK, and KRvK evals because Ratchet has no separate
+ * known-win score band. Feature: KPK.
  */
-export const KPK_WIN = 1000;
-export const KPK_RANK = 64;
-export const KPK_KING = 8;
+export const KPK_WIN = 425;
+export const KPK_RANK = 16;
+export const KPK_KING = 2;
 
 // King piece-square tables from White's side, indexed by square: a1 = 0, so rank 1 is
 // the first row. Non-king piece-square tables are horizontally mirrored and king-bucketed
 // in psq-tables.ts.
 export const KING_MG: StaticArray<i32> = [
-  -194, -43, -47, -208, -32,  17,  146,  -14,
-   7,  69,  133, 102, 114,   217,  201,  124,
-   137,   91,   65, 3,  53,  166,  304,  222,
-   0,  -67, -72, -78, -67, -7,  123,  128,
-    -198, -354, -270, -409, -441,  -197,   -237,   -92,
-  -257, -248, -399, -701, -659, -256,   -72, -173,
-   -215, -629, -717, -699, -752, -482,   -427,  -175,
-  -1122,  -1174, -798,  -1109,  -892,  -651,  -979,  -1295,
+  -61, -42, 28, 17, 85,  21,  -26,  -31,
+   -4,  13,  66, 96, 103,   62,  19,  11,
+   70,   66,   109, 111,  122,  106,  86,  73,
+   57,  36, 82, 89, 98, 64,  62,  69,
+    44, 57, 73, 93, 21,  49,   45,   43,
+  98, 101, 148, 66, 44, 119,   127, 46,
+   -65, -42, 25, -36, -39, 21,   -42,  -67,
+  -219,  -250, -157,  -218,  -227,  -151,  -213,  -204,
 ];
 export const KING_EG: StaticArray<i32> = [
-     83,  -293,   307,   161,    67,   108,   -145,   249,
-   -98,  -251,   284,    82,   207,    105,     -92,   85,
-   37,  -125,   492,    307,   378,    315,   -28,   207,
-   83,  18,   566,   420,   490,   438,  111,    181,
-   114,  79,   595,   492,   623,   441,   263,    205,
-   21,  66,   561,   407,    429,   396,   203,    220,
-  -384,  -8,    454,  159,  284,  243,  133,  -157,
-  -861,  24,   242,  -119,  -74,  43,  148, -581,
+     13,  -12,   54,   96,    30,   32,   -16,   -2,
+   -4,  0,   61,    75,   83,    45,     -3,   -15,
+   19,  18,   69,    79,   77,    57,   5,   12,
+   72,  90,   124,   134,   139,   134,  61,    43,
+   108,  104,   148,   145,   216,   162,   115,    96,
+   60,  87,   87,   134,    174,   107,   75,    107,
+  113,  148,    119,  165,  182,  127,  162,  124,
+  169,  237,   251,  197,  224,  242,  215, 155,
 ];
 
 // ---------------------------------------------------------------- pawns
@@ -73,73 +76,105 @@ export const KING_EG: StaticArray<i32> = [
  * stop square attacked by an enemy pawn and out of reach of its own,
  * Ethereal 12.75 PawnBackwards. Feature: Backward_Pawn.
  */
-export const PAWN_BACKWARD_MG = -9;
-export const PAWN_BACKWARD_EG = -42;
+export const PAWN_BACKWARD_MG = -3;
+export const PAWN_BACKWARD_EG = -5;
 /** the same on a file no enemy pawn closes, Stash 37 BackwardPenalty. Feature: Backward_Pawn. */
-export const PAWN_BACKWARD_OPEN_MG = -46;
-export const PAWN_BACKWARD_OPEN_EG = -147;
+export const PAWN_BACKWARD_OPEN_MG = -12;
+export const PAWN_BACKWARD_OPEN_EG = -30;
 /** a pawn with a friendly pawn directly behind it, Stash 37 DoubledPenalty. Feature: Doubled_Pawn. */
-export const PAWN_DOUBLED_MG = -46;
-export const PAWN_DOUBLED_EG = -203;
+export const PAWN_DOUBLED_MG = -13;
+export const PAWN_DOUBLED_EG = -39;
 /**
  * A pawn with a friendly pawn two ranks behind it, Weiss 4024a5e PawnDoubled2;
  * Lynx 8940a21e file-indexed table not taken. Feature: Doubled_Pawn.
  */
-export const PAWN_DOUBLED2_MG = -35;
-export const PAWN_DOUBLED2_EG = -96;
+export const PAWN_DOUBLED2_MG = -7;
+export const PAWN_DOUBLED2_EG = -10;
 /** an isolated pawn on a file an enemy pawn closes, Stash 37 IsolatedPenalty. Feature: Isolated_Pawn. */
-export const PAWN_ISOLATED_MG = 2;
-export const PAWN_ISOLATED_EG = -17;
+export const PAWN_ISOLATED_MG = 3;
+export const PAWN_ISOLATED_EG = -38;
 /**
  * An isolated pawn on a file no enemy pawn closes, Stockfish 8c3d9d99
  * WeakUnopposed; flat Weiss 2.0 form not taken. Feature: Isolated_Pawn.
  */
-export const PAWN_ISOLATED_OPEN_MG = -37;
-export const PAWN_ISOLATED_OPEN_EG = -134;
+export const PAWN_ISOLATED_OPEN_MG = -12;
+export const PAWN_ISOLATED_OPEN_EG = -51;
 /**
  * A pawn rammed against an enemy pawn on relative ranks 5 and 6,
- * Stockfish 7225d254 BlockedPawn. Feature: Pawn_Rams_(Bitboards).
+ * Stockfish 7225d254 BlockedPawn. Feature: Blocked_Pawns.
  */
-export const PAWN_BLOCKED_5_MG = -14;
-export const PAWN_BLOCKED_5_EG = -63;
-export const PAWN_BLOCKED_6_MG = 42;
-export const PAWN_BLOCKED_6_EG = -97;
+export const PAWN_BLOCKED_5_MG = -2;
+export const PAWN_BLOCKED_5_EG = -20;
+export const PAWN_BLOCKED_6_MG = 17;
+export const PAWN_BLOCKED_6_EG = -43;
 /**
  * A passed pawn by relative rank: no enemy pawn ahead on its file or the next;
  * Stash 37 PassedBonus. Feature: Passed_Pawn.
  */
-export const PAWN_PASSED_MG: StaticArray<i32> = [0, -262, -237, -127, -12, 117, 110, 0];
-export const PAWN_PASSED_EG: StaticArray<i32> = [0, -133, 11, 63, 123, 116, 303, 0];
+export const PAWN_PASSED_MG: StaticArray<i32> = [0, -75, -46, -18, 35, -9, 19, 0];
+export const PAWN_PASSED_EG: StaticArray<i32> = [0, -20, 20, 45, 51, 10, 48, 0];
 /**
  * A candidate by relative rank: not passed, no enemy pawn ahead on its file,
  * and every square of its path an enemy pawn attacks is attacked as often by
  * its own; seeded from Ethereal 12.75 PawnCandidatePasser at its PawnValue 82.
  * Feature: Candidate_Passed_Pawn.
  */
-export const PAWN_CANDIDATE_MG: StaticArray<i32> = [0, -21, -35, -2, -25, 28, 0, 0];
-export const PAWN_CANDIDATE_EG: StaticArray<i32> = [0, -16, 23, 63, 152, 174, 0, 0];
+export const PAWN_CANDIDATE_MG: StaticArray<i32> = [0, -7, -11, -2, -5, 23, 0, 0];
+export const PAWN_CANDIDATE_EG: StaticArray<i32> = [0, -4, 6, 14, 37, -8, 0, 0];
 /**
  * A pawn with a friendly pawn beside it on the next file, by relative rank;
  * Stash 37 PhalanxBonus. Feature: Connected_Pawns.
  */
-export const PAWN_PHALANX_MG: StaticArray<i32> = [0, 52, 102, 93, 131, 382, 729, 0];
-export const PAWN_PHALANX_EG: StaticArray<i32> = [0, -20, 16, 88, 240, 680, 2398, 0];
+export const PAWN_PHALANX_MG: StaticArray<i32> = [0, 18, 29, 29, 36, 110, 219, 0];
+export const PAWN_PHALANX_EG: StaticArray<i32> = [0, -6, 3, 22, 57, 173, 494, 0];
 /**
  * A pawn defending a friendly pawn, by the defender's relative rank;
  * Stash 37 DefenderBonus. Feature: Connected_Pawns.
  */
-export const PAWN_DEFENDER_MG: StaticArray<i32> = [0, 10, -15, 18, 101, 265, 0, 0];
-export const PAWN_DEFENDER_EG: StaticArray<i32> = [0, 7, 48, 153, 271, 681, 0, 0];
+export const PAWN_DEFENDER_MG: StaticArray<i32> = [0, 3, -5, 4, 29, 126, 0, 0];
+export const PAWN_DEFENDER_EG: StaticArray<i32> = [0, -3, 11, 35, 61, 155, 0, 0];
 /**
- * A passed pawn, per step of its distance from its own king, by relative rank;
- * seeded by lines through Stash 37 PassedOurKingDistance's 2-D table, ranks 1 and 2 from Ethereal 12.75
- * PassedFriendlyDistance at its PawnValue 82. Feature: King_Pawn_Tropism.
+ * A passed pawn, per step of its stop square's distance (capped at 5) from its own king, by relative rank
+ * (Stockfish 15 evaluate.cpp passed king_proximity, Weiss 2.0 EvalPassedPawns, Ethereal 12.75 evaluatePassed).
+ * Rejected: uncapped distance to the pawn square itself and Stash 37's 2-D PassedOurKingDistance table.
+ * Feature: King_Pawn_Tropism.
  */
-export const PASSED_OUR_KING_MG: StaticArray<i32> = [0, -1, 5, 14, 10, 6, 80, 0];
-export const PASSED_OUR_KING_EG: StaticArray<i32> = [0, -10, -32, -60, -73, -73, -221, 0];
+export const PASSED_OUR_KING_MG: StaticArray<i32> = [0, 2, 5, 2, -4, 14, 25, 0];
+export const PASSED_OUR_KING_EG: StaticArray<i32> = [0, -1, -9, -9, -2, -1, -33, 0];
 /** the same from the enemy king */
-export const PASSED_THEIR_KING_MG: StaticArray<i32> = [0, 23, 18, 7, 5, 26, -11, 0];
-export const PASSED_THEIR_KING_EG: StaticArray<i32> = [0, 23, 30, 58, 96, 151, 307, 0];
+export const PASSED_THEIR_KING_MG: StaticArray<i32> = [0, 11, 5, 5, 4, 8, -3, 0];
+export const PASSED_THEIR_KING_EG: StaticArray<i32> = [0, 1, 5, 10, 16, 50, 77, 0];
+/**
+ * A passed pawn, per step of its promotion square's distance from each king scaled by (r - 1)
+ * (Stockfish 15 evaluate.cpp passed king_proximity, Ethereal 12.75 evaluatePassed,
+ * vendor/cpw/pages/King_Pawn_Tropism.wiki). Rejected: uncapping stop-square distance above 5
+ * (misses escorting ahead of the pawn vs trailing behind it) and 12-entry rank arrays (rank-7 sparsity).
+ * Feature: King_Pawn_Tropism.
+ */
+export const PASSED_OUR_KING_PROMO_MG = 0;
+export const PASSED_OUR_KING_PROMO_EG = -4;
+export const PASSED_THEIR_KING_PROMO_MG = -1;
+export const PASSED_THEIR_KING_PROMO_EG = 3;
+/**
+ * Own or enemy king standing directly on a passed pawn's forward file (`ahead`), scaled by (r - 1)
+ * (Stockfish 15 evaluate.cpp passed forward_file_bb, vendor/cpw/pages/Passed_Pawn.wiki).
+ * Rejected: rank-only king-ahead checks (conflates off-file escorting kings with own kings trapping
+ * the passer on its own file) and rank-indexed ahead arrays (sparse on rank 7); Weiss 2.0 omits it.
+ * Feature: King_Pawn_Tropism.
+ */
+export const PASSED_OUR_KING_AHEAD_MG = -11;
+export const PASSED_OUR_KING_AHEAD_EG = -3;
+export const PASSED_ENEMY_KING_AHEAD_MG = -8;
+export const PASSED_ENEMY_KING_AHEAD_EG = 3;
+/**
+ * Multiple passed pawns on one side, split by adjacent-file (connected) vs non-adjacent (split) files
+ * (vendor/cpw/pages/Passed_Pawn.wiki, Ethereal 12.75 evaluatePassed). Rejected: rank-indexed connected-passer
+ * tables (Stockfish 15 evaluate.cpp passed), which overlap PAWN_PHALANX and PAWN_DEFENDER. Feature: Passed_Pawn.
+ */
+export const PASSED_MULTI_CONN_MG = -9;
+export const PASSED_MULTI_CONN_EG = 54;
+export const PASSED_MULTI_SPLIT_MG = 3;
+export const PASSED_MULTI_SPLIT_EG = 16;
 
 // ---------------------------------------------------------------- endgame scaling
 // Stash 37 eval_scale_endgame: the endgame half times a factor of 256, set by hand
@@ -167,170 +202,157 @@ export const SCALE_PER_PAWN = 13;
 // Seeds: each term's source engine, converted by its middlegame pawn: Stash 37's PAWN_MG_SCORE 103, Ethereal 12.75's
 // PawnValue 82, Weiss c735b8f's P_MG 104, Laser 1.7's PIECE_VALUES pawn 100. Feature: Material.
 
+/**
+ * Per non-king piece (N, B, R, Q), linear value adjustment per own and enemy pawn centered at 4 pawns (`pawns - 4`),
+ * extracted out of L2 piece-pawn tables so piece-count x pawn-count slopes stay explicit (Laser 1.7 OWN_OPP_IMBALANCE,
+ * Stockfish 15 material.cpp QuadraticOurs/QuadraticTheirs, vendor/cpw/pages/Material.wiki). Rejected: Stockfish 15's
+ * full non-pawn quadratic imbalance matrix and Stash 37's total-pawn-only ClosedPosKnight scalar. Feature: Material.
+ */
+export const PIECE_OWN_PAWN_MG: StaticArray<i32> = [14, 22, -9, -53];
+export const PIECE_OWN_PAWN_EG: StaticArray<i32> = [32, 33, 56, 108];
+export const PIECE_ENE_PAWN_MG: StaticArray<i32> = [-4, -5, -15, -26];
+export const PIECE_ENE_PAWN_EG: StaticArray<i32> = [28, 39, 45, 124];
+
 /** mobility by count, Stash 37 KnightMobility, BishopMobility, RookMobility and QueenMobility. Feature: Mobility. */
 export const MOB_KNIGHT_MG: StaticArray<i32> = [
-  -43, 45, 98, 135, 175, 203, 238, 270,
-  297,
+  -75, -42, -20, -3, 9, 19, 28, 38,
+  46,
 ];
 export const MOB_KNIGHT_EG: StaticArray<i32> = [
-  -589, -134, 112, 208, 252, 313, 320, 312,
-  245,
+  -105, -60, -22, 4, 21, 34, 41, 45,
+  42,
 ];
 export const MOB_BISHOP_MG: StaticArray<i32> = [
-  353, 430, 483, 505, 532, 551, 566, 578,
-  582, 598, 604, 631, 600, 656,
+  -37, -22, -12, -6, -1, 3, 6, 8,
+  10, 11, 12, 11, 9, 7,
 ];
 export const MOB_BISHOP_EG: StaticArray<i32> = [
-  -516, -287, -142, -35, 26, 77, 111, 124,
-  138, 127, 104, 85, 95, 36,
+  -57, -31, -9, 6, 14, 20, 22, 20,
+  17, 10, 6, 0, -6, -13,
 ];
 export const MOB_ROOK_MG: StaticArray<i32> = [
-  162, 407, 465, 477, 508, 512, 530, 543,
-  567, 584, 586, 602, 613, 645, 689,
+  -66, -31, -6, -1, 3, 5, 7, 7,
+  11, 12, 11, 11, 11, 13, 12,
 ];
 export const MOB_ROOK_EG: StaticArray<i32> = [
-  -613, -335, -143, -50, 15, 59, 106, 129,
-  159, 175, 207, 220, 229, 229, 192,
+  -135, -95, -59, -31, -11, 2, 13, 21,
+  28, 33, 40, 45, 48, 51, 50,
 ];
 export const MOB_QUEEN_MG: StaticArray<i32> = [
-  626, 1228, 1260, 1271, 1288, 1294, 1302, 1312,
-  1321, 1326, 1336, 1341, 1349, 1354, 1354, 1355,
-  1355, 1366, 1382, 1426, 1452, 1511, 1554, 1700,
-  1751, 1846, 1611, 1750,
+  -29, -22, -15, -10, -5, -3, -1, 1,
+  2, 2, 3, 4, 6, 6, 7, 8,
+  8, 11, 15, 19, 21, 20, 15, 8,
+  -1, -11, -22, -34,
 ];
 export const MOB_QUEEN_EG: StaticArray<i32> = [
-  -772, -1290, -1070, -791, -647, -456, -309, -208,
-  -144, -96, -69, -29, -18, -8, 24, 36,
-  16, -16, -55, -136, -240, -366, -495, -762,
-  -920, -1115, -957, -1365,
+  -159, -130, -100, -70, -42, -15, 9, 30,
+  45, 56, 64, 70, 74, 77, 80, 79,
+  75, 67, 56, 43, 27, 9, -10, -29,
+  -48, -67, -86, -104,
 ];
 /** outposts by [outside file][pawn-defended], Ethereal 12.75 KnightOutpost and BishopOutpost. Feature: Outposts. */
 export const OUTPOST_KNIGHT_MG: StaticArray<i32> = [
-  49, 107, 64, 64,
+  -2, 13, 31, 37,
 ];
 export const OUTPOST_KNIGHT_EG: StaticArray<i32> = [
-  -119, 20, -98, -25,
+  -13, -1, 3, 10,
 ];
 export const OUTPOST_BISHOP_MG: StaticArray<i32> = [
-  39, 126, 39, -18,
+  3, 22, 1, 34,
 ];
 export const OUTPOST_BISHOP_EG: StaticArray<i32> = [
-  -67, 68, -12, 34,
+  -10, 0, -3, 11,
 ];
 /**
  * A minor directly behind any pawn, Ethereal 12.75 KnightBehindPawn and
  * BishopBehindPawn. Feature: Minor_Behind_Pawn.
  */
-export const BEHIND_KNIGHT_MG = 17;
-export const BEHIND_KNIGHT_EG = 133;
-export const BEHIND_BISHOP_MG = 36;
-export const BEHIND_BISHOP_EG = 69;
-/** a knight four to seven squares from both kings, Ethereal 12.75 KnightInSiberia. Feature: Knight_In_Siberia. */
-export const FAR_KNIGHT_MG: StaticArray<i32> = [
-  -40, -52, -37, -26,
-];
-export const FAR_KNIGHT_EG: StaticArray<i32> = [
-  37, 52, 59, 53,
-];
+export const BEHIND_KNIGHT_MG = 8;
+export const BEHIND_KNIGHT_EG = 28;
+export const BEHIND_BISHOP_MG = 14;
+export const BEHIND_BISHOP_EG = 20;
 /** the bishop pair, Ethereal 12.75 BishopPair. Feature: Bishop_Pair. */
-export const BISHOP_PAIR_MG = 121;
-export const BISHOP_PAIR_EG = 432;
+export const BISHOP_PAIR_MG = 24;
+export const BISHOP_PAIR_EG = 104;
 /**
  * A bishop that sees both center squares from a long diagonal, Ethereal 12.75
  * BishopLongDiagonal. Feature: Bishop_Long_Diagonal.
  */
-export const BISHOP_LONG_MG = 67;
-export const BISHOP_LONG_EG = 146;
+export const BISHOP_LONG_MG = 25;
+export const BISHOP_LONG_EG = 69;
 /** per own pawn on the bishop's color, Laser 1.7 BISHOP_PAWN_COLOR_PENALTY. Feature: Bad_Bishop. */
-export const BISHOP_PAWNS_MG = -18;
-export const BISHOP_PAWNS_EG = -2;
+export const BISHOP_PAWNS_MG = -11;
+export const BISHOP_PAWNS_EG = -9;
 /** per rammed own pawn on the bishop's color, Laser 1.7 BISHOP_RAMMED_PAWN_COLOR_PENALTY. Feature: Bad_Bishop. */
 export const BISHOP_RAMMED_MG = -5;
-export const BISHOP_RAMMED_EG = -75;
+export const BISHOP_RAMMED_EG = -21;
 /**
  * Same-color own pawns times central blocked own pawns, Weiss 11a0f72
  * BishopBadP (CPW Bad_Bishop). Feature: Bad_Bishop.
  */
-export const BISHOP_BAD_PAWNS_MG = -4;
-export const BISHOP_BAD_PAWNS_EG = -13;
+export const BISHOP_BAD_PAWNS_MG = 0;
+export const BISHOP_BAD_PAWNS_EG = -2;
 /** enemy pawns on a bishop's empty-board diagonals, Stockfish a91cb9fc BishopXRayPawns. Feature: Bishop_X-Ray_Pawns. */
-export const BISHOP_XRAY_PAWNS_MG = -22;
-export const BISHOP_XRAY_PAWNS_EG = -1;
-/**
- * A bishop aligned with the enemy king area through non-pawns when not
- * attacking its zone, Stockfish d1ec10cd BishopOnKingRing.
- * Feature: Bishop_on_King_Ring.
- */
-export const BISHOP_KING_RING_MG = 54;
-export const BISHOP_KING_RING_EG = 44;
+export const BISHOP_XRAY_PAWNS_MG = -17;
+export const BISHOP_XRAY_PAWNS_EG = -8;
 /** a rook on a semi-open and an open file, Ethereal 12.75 RookFile. Feature: Rook_on_Open_File. */
 export const ROOK_FILE_MG: StaticArray<i32> = [
-  68, 159,
+  9, 19,
 ];
 export const ROOK_FILE_EG: StaticArray<i32> = [
-  69, 38,
+  8, 11,
 ];
-/** a rook on the enemy queen's file, Stash 37 RookXrayQueen. Feature: Rook_on_Queen_File. */
-export const ROOK_QUEEN_FILE_MG = 54;
-export const ROOK_QUEEN_FILE_EG = 20;
 /**
- * A rook hemmed in by its own king, with and without castling rights, Stash 37
- * RookTrapped and RookBuried. Feature: Trapped_Pieces.
+ * A rook aligned with an enemy queen on the same file, open or closed (Stockfish 36e4a86c RookOnQueenFile,
+ * Stash 37 RookXrayQueen, vendor/cpw/pages/Evaluation_of_Pieces.wiki). Rejected: Stockfish 11's inclusion
+ * of own queen on the same file and open-file-only queen alignment. Feature: Rook_on_Open_File.
  */
-export const ROOK_TRAPPED_MG = -89;
-export const ROOK_TRAPPED_EG = -25;
-export const ROOK_BURIED_MG = -100;
-export const ROOK_BURIED_EG = -64;
-/**
- * Phase-gated early-middlegame space, Clockwork 958d0d0 evaluate_sf_space and
- * Stockfish db59696a space (CPW Space). Feature: Space.
- */
-export const SPACE_MG = 4;
-export const SPACE_EG = -73;
+export const ROOK_QUEEN_FILE_MG = 12;
+export const ROOK_QUEEN_FILE_EG = -14;
 
-// King safety, Ethereal 12.75 evaluateKings and evaluateKingsPawns: the safety sum's terms, in the units its square
-// reads (pieces.ts KS_DIV_MG). Every SAFETY_*_EG value is in a quarter of that unit, with a divisor to match
-// (pieces.ts KS_DIV_EG).
+// King safety, Ethereal 12.75 evaluateKings and evaluateKingsPawns: MG and EG safety terms share one 1:1 safety
+// unit in unpacked i32, capped at pieces.ts KS_MAX_MG before squaring and shifted by KS_SHIFT_MG (11, / 2048) in MG
+// and KS_SHIFT_EG (5, / 32) in EG.
 // Features: King_Safety#Attacking_King_Zone, King_Safety#Pawn_Shield, King_Safety#Pawn_Storm.
 /**
  * The pawn shield by [king's file][file][own pawn's distance, 7 for none],
  * Ethereal 12.75 KingShelter. Feature: King_Safety#Pawn_Shield.
  */
 export const SHELTER_MG: StaticArray<i32> = [
-  -47, 14, 60, 100, 90, 46, -242, -50,
-  35, 68, -12, 18, 24, 283, -217, -57,
-  33, 24, 37, 66, 54, 160, 191, 19,
-  13, -5, -1, 53, 40, 72, -5, -29,
-  40, 23, 51, 73, 21, 0, -470, -75,
-  29, -9, -36, 0, 9, 41, -202, -49,
-  26, -19, -26, 16, 29, 104, -268, -49,
-  -68, -33, -3, 40, 39, -2, -396, -94,
-  0, 202, 104, -6, -143, -679, -630, -115,
-  0, 85, 27, 4, 66, 171, -416, -64,
-  0, 78, -3, 30, 31, -45, -14, -26,
-  0, 90, 5, 33, 130, 50, -336, -90,
-  0, 77, -20, 4, 54, -57, -481, -69,
-  0, 55, -6, -13, 48, -104, -486, -93,
-  0, 44, -28, -37, 28, -97, -381, -121,
-  0, 132, 39, -45, -129, -304, -689, -196,
+  -31, 3, 20, 21, 18, -8, -132, -19,
+  -8, 15, -3, 2, 3, 60, -65, -16,
+  -13, -1, 4, 11, 12, 48, 18, 3,
+  -26, 2, 2, 12, 12, 18, -28, -10,
+  -16, 15, 18, 26, 19, 18, -114, -10,
+  -9, 0, -5, 4, 10, 18, -50, -2,
+  -6, 0, 1, 12, 14, 31, -69, -5,
+  -31, -1, 15, 18, 15, -4, -119, -19,
+  0, 46, 24, -11, -51, -220, -228, -43,
+  0, 15, 5, -4, 17, 44, -97, -19,
+  0, 19, -5, -5, 5, -19, -56, -10,
+  0, 24, 2, 3, 44, 26, -137, -25,
+  0, 19, -6, -5, 18, -7, -113, -21,
+  0, 18, 2, -2, 25, -18, -122, -14,
+  0, 13, -2, -7, 17, -19, -110, -23,
+  0, 34, 13, -15, -37, -98, -200, -55,
 ];
 export const SHELTER_EG: StaticArray<i32> = [
-  156, 110, 60, 34, 91, 76, 95, 91,
-  37, -42, -3, -40, -56, -246, 306, -8,
-  135, 63, 70, -7, 23, 18, 158, 75,
-  99, 24, -5, -110, -106, 24, 97, -79,
-  136, 60, 48, -71, -87, 16, 176, -14,
-  59, 15, 47, -48, -59, 26, 284, 50,
-  4, -28, -14, -96, -133, -119, -53, -21,
-  60, 27, -6, -15, -3, 77, 71, 29,
-  0, 20, 106, 170, 274, 596, 114, 154,
-  0, 30, 121, 68, 77, 67, 91, 126,
-  0, -105, -78, -124, -156, -21, -91, -73,
-  0, 31, 66, -3, -150, -24, 231, -14,
-  0, 52, 83, 26, -102, 2, 352, -13,
-  0, -13, 36, -41, -106, 216, 202, 48,
-  0, -60, 52, -15, -46, 46, 117, 83,
-  0, -177, -85, -126, -17, -29, 153, 1,
+  -1, 15, 0, 2, 10, 16, 89, 2,
+  -12, -7, 10, -4, 7, -35, 83, 3,
+  -1, -1, 1, -12, -6, -15, -5, 12,
+  -2, 7, 6, -9, -18, 2, 19, -6,
+  0, 5, 9, -14, -22, 7, 32, -1,
+  -4, -1, 6, -9, -16, 7, 27, 14,
+  -10, 4, 10, -12, -9, -14, 27, 1,
+  -5, 15, -1, 2, 5, 16, 38, 1,
+  0, -24, -1, 24, 56, 131, 12, -6,
+  0, -1, 18, 2, -1, 4, -1, 8,
+  0, -11, 0, -9, -13, 10, 36, 4,
+  0, -5, 12, -3, -37, -24, 51, -3,
+  0, -3, 12, 3, -22, -19, 55, -8,
+  0, -13, 1, -12, -21, 29, 16, 8,
+  0, -5, 18, -1, -12, 8, 60, 9,
+  0, -20, 3, 11, 34, 19, 51, -1,
 ];
 /**
  * The pawn storm by [blocked][file from the edge][enemy pawn's distance, 7 for
@@ -339,109 +361,109 @@ export const SHELTER_EG: StaticArray<i32> = [
  * Feature: King_Safety#Pawn_Storm.
  */
 export const STORM_MG: StaticArray<i32> = [
-  160, 266, 213, -58, -38, -32, -19, -80,
-  189, 207, 211, 50, -23, -48, -21, -77,
-  316, 238, 227, 70, 10, -15, -55, -48,
-  267, 151, 165, 13, 3, 13, -17, -45,
-  0, -88, 80, 15, -8, -22, 194, 0,
-  0, -73, 186, 66, -55, -79, 82, 0,
-  0, -166, 221, 12, -73, -81, 106, 0,
-  0, -5, 208, 41, 12, 56, 306, 0,
+  58, 100, 56, -11, -4, -4, -3, -22,
+  87, 91, 48, 12, -1, -6, 2, -15,
+  87, 90, 60, 20, 4, -2, -11, -9,
+  94, 72, 38, 2, -1, 2, -6, -13,
+  0, -22, 23, 4, 4, 3, 64, 0,
+  0, -18, 42, 15, -12, -16, 36, 0,
+  0, -41, 63, 8, -15, -12, 31, 0,
+  0, -1, 54, 9, 0, 9, 79, 0,
 ];
 export const STORM_EG: StaticArray<i32> = [
-  159, 78, 99, 91, 44, 35, 63, -26,
-  117, 12, 39, -13, 12, 16, 31, -3,
-  92, -9, 34, -22, -2, 23, 44, 29,
-  102, -55, 58, 3, -27, -38, 5, -1,
-  0, -78, -118, -60, -45, -59, -117, 0,
-  0, -205, -226, -152, -48, 0, 21, 0,
-  0, -302, -157, -56, 41, 44, -102, 0,
-  0, -127, -202, -101, -13, -41, -101, 0,
+  69, 25, -6, 5, -1, 0, 9, 4,
+  39, 14, -2, -10, -2, 1, 6, 4,
+  35, 22, -5, -14, -6, 0, 7, 3,
+  30, -3, 0, -5, -11, -10, -2, -4,
+  0, -19, -39, -19, -19, -19, -18, 0,
+  0, -51, -51, -37, -4, 1, 11, 0,
+  0, -75, -41, -20, 3, -6, -13, 0,
+  0, -32, -44, -21, -3, -5, -23, 0,
 ];
 /**
  * Shelter's and storm's share of the safety sum, Ethereal 12.75 SafetyShelter
  * and SafetyStorm. Features: King_Safety#Pawn_Shield, King_Safety#Pawn_Storm.
  */
 export const SAFETY_SHELTER_MG: StaticArray<i32> = [
-  -302, -104, -109, 60, 148, 229, -1306, -101,
-  0, -217, -225, -124, 133, -106, -743, -297,
+  -115, -40, -42, 23, 57, 87, -499, -39,
+  0, -83, -86, -47, 51, -40, -284, -113,
 ];
 export const SAFETY_SHELTER_EG: StaticArray<i32> = [
-  9, -37, 4, 200, 96, -738, 534, -217,
-  0, 96, 324, 155, -80, -605, -577, -223,
+  14, -57, 6, 305, 147, -1127, 816, -331,
+  0, 147, 495, 237, -122, -924, -881, -341,
 ];
 export const SAFETY_STORM_MG: StaticArray<i32> = [
-  366, 458, 280, 88, 119, 91, 77, 55,
-  0, 5, 255, 32, -50, -44, 496, 0,
+  140, 175, 107, 34, 45, 35, 29, 21,
+  0, 2, 97, 12, -19, -17, 189, 0,
 ];
 export const SAFETY_STORM_EG: StaticArray<i32> = [
-  242, 240, 472, 13, -34, -102, -15, -155,
-  0, 0, 164, -211, 164, 39, 909, 0,
+  370, 367, 721, 20, -52, -156, -23, -237,
+  0, 0, 250, -322, 250, 60, 1388, 0,
 ];
 /** per attacker reaching the king's area */
-export const SAFETY_KNIGHT_MG = 216;
-export const SAFETY_KNIGHT_EG = 392;
-export const SAFETY_BISHOP_MG = 260;
-export const SAFETY_BISHOP_EG = 314;
-export const SAFETY_ROOK_MG = 310;
-export const SAFETY_ROOK_EG = 219;
-export const SAFETY_QUEEN_MG = 180;
-export const SAFETY_QUEEN_EG = 197;
+export const SAFETY_KNIGHT_MG = 87;
+export const SAFETY_KNIGHT_EG = 599;
+export const SAFETY_BISHOP_MG = 97;
+export const SAFETY_BISHOP_EG = 480;
+export const SAFETY_ROOK_MG = 110;
+export const SAFETY_ROOK_EG = 334;
+export const SAFETY_QUEEN_MG = 68;
+export const SAFETY_QUEEN_EG = 301;
 /**
  * Per attack on the area; Ethereal 12.75 SafetyAttackValue times 9/12, its
  * rescale of the count to a 9-square area left out.
  * Feature: King_Safety#Attacking_King_Zone.
  */
-export const SAFETY_ATTACK_MG = 98;
-export const SAFETY_ATTACK_EG = 30;
+export const SAFETY_ATTACK_MG = 40;
+export const SAFETY_ATTACK_EG = 46;
 /** per weak square of the area */
-export const SAFETY_WEAK_MG = 200;
-export const SAFETY_WEAK_EG = -6;
+export const SAFETY_WEAK_MG = 74;
+export const SAFETY_WEAK_EG = -9;
 /** the attacker has no queen */
-export const SAFETY_NO_QUEEN_MG = -1158;
-export const SAFETY_NO_QUEEN_EG = -348;
+export const SAFETY_NO_QUEEN_MG = -407;
+export const SAFETY_NO_QUEEN_EG = -531;
 /** per safe check */
-export const SAFETY_CHECK_QUEEN_MG = 300;
-export const SAFETY_CHECK_QUEEN_EG = 840;
-export const SAFETY_CHECK_ROOK_MG = 741;
-export const SAFETY_CHECK_ROOK_EG = 812;
-export const SAFETY_CHECK_BISHOP_MG = 411;
-export const SAFETY_CHECK_BISHOP_EG = 1072;
-export const SAFETY_CHECK_KNIGHT_MG = 581;
-export const SAFETY_CHECK_KNIGHT_EG = 707;
+export const SAFETY_CHECK_QUEEN_MG = 129;
+export const SAFETY_CHECK_QUEEN_EG = 1283;
+export const SAFETY_CHECK_ROOK_MG = 302;
+export const SAFETY_CHECK_ROOK_EG = 1240;
+export const SAFETY_CHECK_BISHOP_MG = 186;
+export const SAFETY_CHECK_BISHOP_EG = 1637;
+export const SAFETY_CHECK_KNIGHT_MG = 233;
+export const SAFETY_CHECK_KNIGHT_EG = 1080;
 /**
  * Per unsafe check, Stash 37 UnsafeCheck; its S(18, 85) restated for
  * Ethereal 12.75 evaluateKings' divisors, then converted.
  * Feature: King_Safety#Attacking_King_Zone.
  */
-export const SAFETY_UNSAFE_MG = 68;
-export const SAFETY_UNSAFE_EG = 26;
+export const SAFETY_UNSAFE_MG = 26;
+export const SAFETY_UNSAFE_EG = 40;
 /** the sum's offset */
-export const SAFETY_OFFSET_MG = -41;
-export const SAFETY_OFFSET_EG = -47;
+export const SAFETY_OFFSET_MG = -18;
+export const SAFETY_OFFSET_EG = -72;
 
-// The king's flank: its wing, four files wide, on its side's first five ranks (pieces.ts KING_FLANK). 0 turns a value
-// off. The SAFETY_FLANK_ values were fit alone with every other value fixed: results/tuning.md, the local-search row.
+// The king's flank: its wing, four files wide, on its side's first five ranks (pieces.ts KING_FLANK).
+// 0 turns a value off.
 /**
  * per flank square the enemy attacks, and per one it attacks twice, in the safety sum; Clockwork bedb1e8's four
  * KS_FLANK weights in its sum. Not taken: Stockfish 11 Evaluation::king's one count, squared, inside its king danger,
- * since this sum is squared whole. Feature: King_Safety#Square_Control.
+ * since this sum is squared whole. Feature: King_Safety#Attacking_King_Zone.
  */
-export const SAFETY_FLANK_ATTACK_MG = 34;
-export const SAFETY_FLANK_ATTACK_EG = -1;
-export const SAFETY_FLANK_ATTACK2_MG = 38;
-export const SAFETY_FLANK_ATTACK2_EG = -2;
+export const SAFETY_FLANK_ATTACK_MG = 15;
+export const SAFETY_FLANK_ATTACK_EG = -2;
+export const SAFETY_FLANK_ATTACK2_MG = 16;
+export const SAFETY_FLANK_ATTACK2_EG = -3;
 /** per flank square the king's side defends, and per one it defends twice */
-export const SAFETY_FLANK_DEFENSE_MG = -9;
-export const SAFETY_FLANK_DEFENSE_EG = -1;
-export const SAFETY_FLANK_DEFENSE2_MG = -42;
-export const SAFETY_FLANK_DEFENSE2_EG = 8;
+export const SAFETY_FLANK_DEFENSE_MG = -2;
+export const SAFETY_FLANK_DEFENSE_EG = -2;
+export const SAFETY_FLANK_DEFENSE2_MG = -18;
+export const SAFETY_FLANK_DEFENSE2_EG = 12;
 /**
  * a penalty outside the sum, so it counts before two attackers reach the king's area: per attacked flank square,
- * with a square attacked twice counted twice; Stockfish 11 FlankAttacks. Feature: King_Safety#Square_Control.
+ * with a square attacked twice counted twice; Stockfish 11 FlankAttacks. Feature: King_Safety#Attacking_King_Zone.
  */
-export const FLANK_ATTACK_MG = -21;
-export const FLANK_ATTACK_EG = -11;
+export const FLANK_ATTACK_MG = -8;
+export const FLANK_ATTACK_EG = -4;
 
 // Passed pawns outside the king-pawn table, Ethereal 12.75 evaluatePassed and Weiss c735b8f EvalPassedPawns.
 // Feature: Passed_Pawn.
@@ -452,63 +474,92 @@ export const FLANK_ATTACK_EG = -11;
  */
 export const PASSED_ADVANCE_MG: StaticArray<i32> = [
   0, 0, 0, 0, 0, 0, 0, 0,
-  0, 69, 53, 48, 6, 24, 0, 0,
-  0, 48, 38, 19, 7, -6, 251, 0,
-  0, 60, 51, 28, 36, 119, 552, 0,
+  0, 7, 7, 15, 7, 13, 4, 0,
+  0, 10, 0, -1, -1, -8, 56, 0,
+  0, 7, -7, -9, 1, 28, 138, 0,
 ];
 export const PASSED_ADVANCE_EG: StaticArray<i32> = [
   0, 0, 0, 0, 0, 0, 0, 0,
-  0, 106, 47, 39, 69, 134, 28, 0,
-  0, 73, 15, 75, 115, 240, 402, 0,
-  0, 76, 11, 121, 264, 557, 839, 0,
+  0, 16, -2, -10, -9, -12, -45, 0,
+  0, 14, 6, 8, 9, 10, 83, 0,
+  0, 27, 16, 24, 41, 71, 175, 0,
 ];
-/** no enemy piece or attack on the pawn or its path, Ethereal 12.75 PassedSafePromotionPath. Feature: Passed_Pawn. */
-export const PASSED_SAFE_PATH_MG = -30;
-export const PASSED_SAFE_PATH_EG = 187;
+/**
+ * No enemy piece, enemy attack, or clear enemy major behind on the passer or its path, scaled by (r - 1)
+ * (Ethereal 12.75 PassedSafePromotionPath, Stockfish 15 evaluate.cpp passed unsafeSquares,
+ * vendor/cpw/pages/Control_of_Stop_and_Telestop.wiki). Rejected: flat unscaled bonus and extra rookAttacks
+ * X-ray calls. Feature: Passed_Pawn.
+ */
+export const PASSED_SAFE_PATH_MG = 12;
+export const PASSED_SAFE_PATH_EG = 7;
 /** an own rook behind the pawn on its file, Weiss c735b8f PassedRookBack. Feature: Tarrasch_Rule. */
-export const PASSED_ROOK_BEHIND_MG = 20;
-export const PASSED_ROOK_BEHIND_EG = 116;
+export const PASSED_ROOK_BEHIND_MG = -12;
+export const PASSED_ROOK_BEHIND_EG = 40;
 /** an enemy rook or queen behind the passer on its file (Sirius idea, no constants taken) */
-export const PASSED_ENEMY_ROOK_BEHIND_MG = -69;
-export const PASSED_ENEMY_ROOK_BEHIND_EG = -290;
-/** a passer whose stop square is defended by an own piece (Sirius idea, no constants taken) */
-export const PASSED_DEFENDED_STOP_MG = 53;
-export const PASSED_DEFENDED_STOP_EG = 87;
+export const PASSED_ENEMY_ROOK_BEHIND_MG = 10;
+export const PASSED_ENEMY_ROOK_BEHIND_EG = -36;
+/**
+ * A passer whose stop square is occupied by an own piece, scaled by (r - 1) to contrast own vs enemy blockade
+ * inside PASSED_ADVANCE (Stockfish 15 evaluate.cpp passed, Ethereal 12.75 evaluatePassed,
+ * vendor/cpw/pages/Blockade_of_Stop.wiki). Rejected: flat unscaled penalty (under-penalizes rank 6-7) and
+ * expanding PASSED_ADVANCE to 48 entries (rank-7 sparsity). Feature: Passed_Pawn.
+ */
+export const PASSED_OWN_BLOCKED_MG = -5;
+export const PASSED_OWN_BLOCKED_EG = -2;
+/**
+ * An enemy piece occupying a passer's forward file strictly ahead of its stop square (`(ahead ^ stop) & enemy`),
+ * scaled by (r - 1) (Stockfish 15 evaluate.cpp passed forward_file_bb,
+ * vendor/cpw/pages/Control_of_Stop_and_Telestop.wiki). Rejected: per-piece-type blocker tables (high sparsity).
+ * Feature: Passed_Pawn.
+ */
+export const PASSED_AHEAD_ENEMY_MG = -2;
+export const PASSED_AHEAD_ENEMY_EG = -7;
+/**
+ * A passer with an empty, defended stop square (including X-ray defense from a clear own major directly behind),
+ * split by whether an enemy piece or clear enemy major behind attacks it, scaled by (r - 1) (Stockfish 15
+ * evaluate.cpp passed defended1/unsafeSquares, Arasan 1.0 ROOK_BEHIND_PP, Ethereal 12.75 evaluatePassed).
+ * Rejected: Weiss 2.0 EvalPassedPawns (no defended-stop split) and extra rookAttacks X-ray calls.
+ * Feature: Passed_Pawn.
+ */
+export const PASSED_DEFENDED_STOP_SAFE_MG = 7;
+export const PASSED_DEFENDED_STOP_SAFE_EG = 3;
+export const PASSED_DEFENDED_STOP_ATT_MG = 5;
+export const PASSED_DEFENDED_STOP_ATT_EG = 8;
 /**
  * Rule of the square for an uncatchable passer in pawn endings, Weiss 3e95de9
- * PassedSquare (CPW Rule_of_the_Square). Feature: Rule_of_the_Square.
+ * PassedSquare (CPW Rule_of_the_Square). Feature: Unstoppable_Passer.
  */
-export const PASSED_SQUARE_EG = 622;
+export const PASSED_SQUARE_EG = 148;
 
 // Threats, Ethereal 12.75 evaluateThreats: against the side named, except the push.
 // Features: Hanging_Piece, Overloading, Threat_by_Pawn_Push.
-export const THREAT_WEAK_PAWN_MG = -70;
-export const THREAT_WEAK_PAWN_EG = -299;
-export const THREAT_MINOR_BY_PAWN_MG = -284;
-export const THREAT_MINOR_BY_PAWN_EG = -401;
-export const THREAT_MINOR_BY_MINOR_MG = -98;
-export const THREAT_MINOR_BY_MINOR_EG = -219;
-export const THREAT_MINOR_BY_MAJOR_MG = -141;
-export const THREAT_MINOR_BY_MAJOR_EG = -381;
-export const THREAT_ROOK_BY_LESSER_MG = -274;
-export const THREAT_ROOK_BY_LESSER_EG = -243;
-export const THREAT_MINOR_BY_KING_MG = -116;
-export const THREAT_MINOR_BY_KING_EG = -198;
-export const THREAT_ROOK_BY_KING_MG = -111;
-export const THREAT_ROOK_BY_KING_EG = -203;
-export const THREAT_QUEEN_MG = -234;
-export const THREAT_QUEEN_EG = -236;
-export const THREAT_OVERLOADED_MG = -10;
-export const THREAT_OVERLOADED_EG = -64;
-export const THREAT_PUSH_MG = 62;
-export const THREAT_PUSH_EG = 108;
+export const THREAT_WEAK_PAWN_MG = -18;
+export const THREAT_WEAK_PAWN_EG = -58;
+export const THREAT_MINOR_BY_PAWN_MG = -78;
+export const THREAT_MINOR_BY_PAWN_EG = -75;
+export const THREAT_MINOR_BY_MINOR_MG = -9;
+export const THREAT_MINOR_BY_MINOR_EG = -40;
+export const THREAT_MINOR_BY_MAJOR_MG = -30;
+export const THREAT_MINOR_BY_MAJOR_EG = -64;
+export const THREAT_ROOK_BY_LESSER_MG = -37;
+export const THREAT_ROOK_BY_LESSER_EG = -69;
+export const THREAT_MINOR_BY_KING_MG = -18;
+export const THREAT_MINOR_BY_KING_EG = -30;
+export const THREAT_ROOK_BY_KING_MG = 13;
+export const THREAT_ROOK_BY_KING_EG = -38;
+export const THREAT_QUEEN_MG = -37;
+export const THREAT_QUEEN_EG = -59;
+export const THREAT_OVERLOADED_MG = -3;
+export const THREAT_OVERLOADED_EG = 0;
+export const THREAT_PUSH_MG = 12;
+export const THREAT_PUSH_EG = 16;
 
 // Complexity, Ethereal 12.75 evaluateComplexity: the endgame half's adjustment, seeded from its four terms.
 // Feature: Initiative.
-export const COMPLEXITY_PAWNS = 11;
-export const COMPLEXITY_FLANKS = 509;
-export const COMPLEXITY_ENDGAME = 264;
-export const COMPLEXITY_OFFSET = -769;
+export const COMPLEXITY_PAWNS = 3;
+export const COMPLEXITY_FLANKS = 135;
+export const COMPLEXITY_ENDGAME = 66;
+export const COMPLEXITY_OFFSET = -211;
 
 // ---------------------------------------------------------------- search
 
@@ -525,7 +576,7 @@ export const COMPLEXITY_OFFSET = -769;
  * differs. Feature: Aspiration_Windows.
  */
 export const ASP_DEPTH = 4;
-export const ASP_DELTA = 52;
+export const ASP_DELTA = 12;
 
 // ------------------------ search: table, draws and repetition
 
@@ -548,7 +599,7 @@ export const TT_AGE_STORE = 1;
  * scores every draw 0. Weiss e9021fb AlphaBeta's 8 - (nodes & 7) leans every draw toward the side to move, the form
  * not taken. Feature: Draw_Score_Randomization.
  */
-export const DRAW_JITTER = 6;
+export const DRAW_JITTER = 1;
 /**
  * 1: a node with depth left whose side to move can repeat an earlier position raises alpha to the draw score before
  * its table probe (cycle.ts upcomingRepetition; Stockfish 91a76331 search's Step 3). The repeating move's child
@@ -564,39 +615,40 @@ export const UPCOMING_REP = 2;
 /**
  * reverse futility, Stash f91e750 search: depth <= 7, 86 per ply less 79 when improving, at its PAWN_MG_SCORE 103.
  * The margin per ply grows by RFP_QUAD for each ply of depth, as Lynx f87f5d5f NegaMax adds a term quadratic in depth
- * and lowers its linear term. Features: Reverse_Futility_Pruning, Improving.
+ * and lowers its linear term. Replaces binary improving and opponent-worsening cliffs (Stockfish db13f963 search,
+ * Berserk 899c0bee Negamax; rejected: binary Integral c3e552ce search and Caissa 1df3a863 search, and uncompensated
+ * staticEval + s1 > 0 with 2 * tempo bias) with a bounded continuous static trend centered at RFP_IMPROVING using
+ * clamped 2-ply (RFP_TREND_D2) and tempo-corrected 1-ply (RFP_TREND_D1) slopes, floored at RFP_MARGIN_MIN.
+ * Features: Reverse_Futility_Pruning, Improving.
  */
 export const RFP_DEPTH = 7;
-export const RFP_MARGIN = 324;
-export const RFP_QUAD = 16;
-export const RFP_IMPROVING = 273;
+export const RFP_MARGIN = 82;
+export const RFP_QUAD = 4;
+export const RFP_IMPROVING = 50;
+export const RFP_TREND_D2 = 38;
+export const RFP_TREND_D1 = 30;
+export const RFP_MARGIN_MIN = 16;
 
 /**
- * Razoring, Stash f91e750 search: depth <= 3, static eval + 120 per ply <=
- * alpha, at its PAWN_MG_SCORE 103. Feature: Razoring.
+ * Razoring, Stash f91e750 search: depth <= 3, static eval + 120 per ply <= alpha, at its PAWN_MG_SCORE 103.
+ * Stash 13ac9e7's depth-drop clause on a high qsearch fail-high (dead <1%) and Clockwork 641d9f5 Worker::search's
+ * depth-7 alpha test are not taken. Feature: Razoring.
  */
 export const RAZOR_DEPTH = 3;
 /** at this depth or less, razoring returns qsearch's score without the null-window test */
 export const RAZOR_QS_DEPTH = 2;
-export const RAZOR_MARGIN = 813;
-/**
- * 1: the last clause of Stash 13ac9e7 search's razoring. When the null-window qsearch does not fail low and beats beta
- * by one ply's margin, the node is searched a ply shallower. 0 turns it off. Clockwork 641d9f5 Worker::search tests
- * qsearch at alpha itself, down to depth 7 with a wider margin, the form not taken. Feature: Razoring.
- */
-export const RAZOR_DROP = 1;
+export const RAZOR_MARGIN = 193;
 
 /**
- * Null move, Ethereal 12.75 search's base and eval cap with a granular depth
- * slope `(depth * NMP_DEPTH_MUL) >> 8` (Clockwork 641d9f5 Worker::search)
- * seeded at 64 (depth / 4, Weiss 95b0951 AlphaBeta). Not taken: Stockfish 15
- * search's steeper depth / 3 and Clockwork 641d9f5's improving term in R.
- * Feature: Depth_Reduction_R.
+ * Null move, Ethereal 12.75 search's base and eval term with a granular depth slope `(depth * NMP_DEPTH_MUL) >> 8`
+ * (Clockwork 641d9f5 Worker::search), seeded at depth / 4 (Weiss 95b0951 AlphaBeta; Stockfish 15 search's depth / 3
+ * not taken). Unverified NMP keeps a conservative eval divisor and entry margin (NMP_EVAL_MARGIN, Stash 8546bfe
+ * search) so tactical sacrifices and counterattacks are not pruned away. Feature: Depth_Reduction_R.
  */
 export const NMP_DEPTH = 2;
 export const NMP_BASE = 4;
-export const NMP_DEPTH_MUL = 88;
-export const NMP_EVAL_DIV = 1408;
+export const NMP_DEPTH_MUL = 85;
+export const NMP_EVAL_DIV = 331;
 export const NMP_EVAL_MAX = 3;
 /**
  * 1: the null move is tried at an expected cut node only (Stash f91e750 search); 0 tries it at every non-PV node, as
@@ -607,22 +659,22 @@ export const NMP_CUT_NODE = 1;
  * The null move needs the eval at or above beta by this much: Stash 8546bfe search's 30 at its PAWN_MG_SCORE 103. 0
  * gives the plain test, eval >= beta. Feature: Null_Move_Pruning.
  */
-export const NMP_EVAL_MARGIN = 149;
+export const NMP_EVAL_MARGIN = 33;
 /**
  * 1: the null move also needs the static eval at or above beta + NMP_STATIC_BASE - NMP_STATIC_PER * depth,
  * Weiss c735b8f AlphaBeta: 138 and 13 at its P_MG 104, a gate that eases with depth. 0 turns it off. Stockfish 11
  * search's gate also eases when improving, the form not taken. Feature: Null_Move_Pruning.
  */
 export const NMP_STATIC = 1;
-export const NMP_STATIC_BASE = 691;
-export const NMP_STATIC_PER = 63;
+export const NMP_STATIC_BASE = 187;
+export const NMP_STATIC_PER = 17;
 
 /**
  * ProbCut, Stash f91e750 search: depth >= 6, beta + 152 at its PAWN_MG_SCORE
  * 103, a capture's reduced search at depth - 4. Feature: ProbCut.
  */
 export const PROBCUT_DEPTH = 6;
-export const PROBCUT_MARGIN = 762;
+export const PROBCUT_MARGIN = 184;
 export const PROBCUT_REDUCTION = 4;
 
 /**
@@ -646,21 +698,20 @@ export const SE_DEPTH = 6;
  */
 export const SE_SEARCH_ADD = 0;
 export const SE_TT_DEPTH = 3;
-export const SE_MARGIN = 61;
+export const SE_MARGIN = 16;
 export const SE_MARGIN_DIV = 16;
 /**
- * A double extension at a non-PV node whose singular search fails low by more
- * than 14, while the line has at most 10: Stash f91e750 search at its
- * PAWN_MG_SCORE 103. Feature: Singular_Extensions.
+ * A double extension at a non-PV node whose singular search fails low by more than SE_DOUBLE_MARGIN (Stash f91e750
+ * search, bounded per line by 2 * ssDouble < rootDepth; Stash's redundant flat count cap is not taken).
+ * Feature: Singular_Extensions.
  */
-export const SE_DOUBLE_MARGIN = 99;
-export const SE_DOUBLE_MAX = 10;
+export const SE_DOUBLE_MARGIN = 21;
 /**
  * A double extension becomes a triple when the TT move is quiet and the singular search fails low by more than this,
  * Stash f91e750 search's 120 at its PAWN_MG_SCORE 103; 100000000 turns it off. Clockwork 641d9f5 Worker::search lowers
  * the margin by the move's history instead. Feature: Singular_Extensions.
  */
-export const SE_TRIPLE_MARGIN = 615;
+export const SE_TRIPLE_MARGIN = 154;
 /**
  * plies taken off a TT move that is not singular, where the TT score itself does not reach beta; 0 turns each off.
  * SE_NEG_CUT: at a cut node, Weiss c735b8f AlphaBeta; Berserk d7e1f05 Negamax takes two.
@@ -675,95 +726,39 @@ export const SE_NEG_ALPHA = 1;
  */
 export const CHECK_EXT = 1;
 
-// ------------------------ search: pruning in the move loop
+// ------------------------ search: fractional compute budget and move-loop pruning
 
 /**
- * late move pruning's move count at depth d, (BASE + PER_DEPTH * d + PER_DEPTH_SQ * d * d) >> 10, one set not improving
- * and one improving; initSearch fills a table from them to LMP_ROW, and the search reads it up to LMP_DEPTH. The form
- * is Ethereal 1eff740 initSearch, a quadratic by depth per row. The seeds are the values that give Ethereal 12.75
- * LateMovePruningCounts exactly at depths 1 to 8; the improving row needs the linear term for that. Not taken:
- * Stockfish 7cdd5e89 search's
- * (3 + depth * depth) / (2 - improving), and Ethereal 1eff740's own coefficients, which each play another tree.
- * search.ts counts moves played against it, where Ethereal counts quiets seen.
- * Features: Futility_Pruning#Move_Count_Based_Pruning, Improving.
+ * Right shift converting 1/256-ply remaining budget into the 8-bit TT depth field: 7 stores half-plies
+ * (0..127.5 plies, Phalanx XII fractional TT resolution bounded to 0.5-ply grain; Cinder/Icarus whole-ply
+ * truncation at shift 8 drops up to one full ply on exact-bin TT cutoffs).
+ * Feature: Depth#Fractional_Plies.
  */
-export const LMP_DEPTH = 8;
-export const LMP_BASE = 2944;
-export const LMP_PER_DEPTH = -322;
-export const LMP_PER_DEPTH_SQ = 389;
-export const LMP_IMPROVING_BASE = 4949;
-export const LMP_IMPROVING_PER_DEPTH = -1220;
-export const LMP_IMPROVING_PER_DEPTH_SQ = 1088;
+export const TT_DEPTH_SHIFT = 7;
 
 /**
- * Futility on the reduced depth, Ethereal 0e47e9b search: eval + 77 + 52 per
- * ply <= alpha at its PawnValue 82; history limits by improving, Ethereal 12.75
- * FutilityPruningHistoryLimit. Features: Futility_Pruning, Improving.
+ * Probability-normalized fractional compute-budget step in 1/256 ply (Phalanx XII genmoves.c m->dch per-move
+ * fractional depth decrement and Nalwald 6d2023a search.nim continuous all-depth score-distance reduction;
+ * rejected: stacked integer-ply LMP/futility/LMR depth walls of Ethereal 12.75 search, Stockfish 7cdd5e89 search,
+ * and Clockwork 641d9f5 Worker::search). Setting BUDGET_SELECTIVE to 0 forces every move to cost exactly 1.00 ply
+ * with no move-loop budget pruning or reductions, giving exact fixed-depth alpha-beta for the window gate.
+ *
+ * Quiet moves spend BUDGET_BASE + BUDGET_RANK_SCALE * log2(played) / 256 plus node-type offsets, minus
+ * BUDGET_KILLER for killers and EMA-normalized history, plus continuous score deficit
+ * `(alpha - eval - effBase) / BUDGET_SCORE_DIV` (capped at BUDGET_SCORE_MAX), floored at 1.00 ply (256) so every
+ * child strictly consumes budget. Noisy moves spend BUDGET_NOISY_BASE + BUDGET_NOISY_SCALE * log2(played) / 256
+ * (Weiss 95b0951 InitReductions separate capture curve). Quiets and bad captures with child budgets <= -pruneFloor
+ * are pruned (with BUDGET_TIP_PROTECT widening pruneFloor near the root p <= 2 and on extended tips p >= rootDepth);
+ * every surviving move with fullBudget >= PLY searches at max(PLY, childBudget) so d >= 2 never drops to 0-ply qsearch.
+ * Features: Depth#Fractional_Plies, Late_Move_Reductions, Futility_Pruning, Improving.
  */
-export const FUT_DEPTH = 8;
-export const FUT_BASE = 486;
-export const FUT_PER_DEPTH = 560;
-export const FUT_HISTORY: StaticArray<i32> = [12000, 6000];
-
-/**
- * History pruning at Ethereal 0e47e9b search's continuation pruning depths: search's `hist`, the sum of butterfly, 1-
- * and 2-ply continuation history, below a limit per ply of reduced depth, from one ply, by improving. Ethereal's one
- * flat limit for each continuation table, ContinuationPruningHistoryLimit, is the form not taken.
- * Features: History_Leaf_Pruning, Improving.
- */
-export const HIST_PRUNE_DEPTH: StaticArray<i32> = [3, 2];
-export const HIST_PRUNE_LIMIT: StaticArray<i32> = [-52, -602];
-
-/**
- * SEE pruning, Ethereal 12.75 search: depth <= 9, quiets below SEEQuietMargin -64 per ply, noisy below SEENoisyMargin
- * -19 per ply squared. As seeds, at its SEEPieceValues pawn 100, they are 256 and 76 in SEE_VALUE's unit.
- * Feature: Static_Exchange_Evaluation#Pruning.
- */
-export const SEE_DEPTH = 9;
-export const SEE_QUIET = 161;
-export const SEE_NOISY = 86;
-/**
- * A quiet's bar moves by its history, in 1/1024 of SEE's unit per point: Clockwork f236181 Worker::search's form, at
- * Clockwork 641d9f5's see_pvs_hist_mult 17 and f236181 SEE::value's pawn 100, on a sum of tables with this limit; 0
- * turns it off. Stockfish 17 search moves a capture's bar by its capture history, the form not taken.
- * Feature: Static_Exchange_Evaluation#Pruning.
- */
-export const SEE_HISTORY = 82;
-
-/**
- * Futility for the bad captures, Clockwork 662c568 Worker::search: at depth <= 8, not in check, once the picker
- * reaches them, static eval + 75 per ply <= alpha ends the move loop, and the score rises to that estimate; converted
- * by Clockwork 641d9f5's PAWN_MAT middlegame pawn 112. A depth of 0 turns it off. Stockfish 15 search's test per
- * capture, with the victim and capture history, is the form not taken. Feature: Futility_Pruning.
- */
-export const BAD_NOISY_FUT_DEPTH = 8;
-export const BAD_NOISY_FUT_MARGIN = 172;
-
-/**
- * The reduced depth futility and history pruning read: depth less one ply, less base + ln(depth) ln(moves) / div, the
- * logs scaled by 1024 and the sum in 1/1024 ply, Ethereal 0e47e9b search's lmrDepth. It has its own values, so LMR's
- * can move without moving the pruning. Its seeds are LMR's: Ethereal 12.75 initSearch's 0.75 less the ply that
- * Ethereal counts for the move itself, and 2.25, where 0e47e9b initSearch has 0.7844 and 2.4696.
- * Features: Futility_Pruning, History_Leaf_Pruning.
- */
-export const PRUNE_BASE = -258;
-export const PRUNE_DIV = 1651;
-
-// ------------------------ search: reductions
-
-/**
- * Late move reductions in 1/1024 ply, the terms summed before the sum is cut to whole plies (Clockwork 641d9f5
- * Worker::search), where Ethereal 12.75 search adds whole plies. The sum counts plies past the move's own, so 0 is no
- * reduction, where Ethereal's R = 1 is. Base + ln(depth) ln(moves) / div is Ethereal 12.75 initSearch's 0.75 +
- * ln d ln m / 2.25 less that one ply, with the logs scaled by 1024. A non-PV node, a node not improving and a move
- * from before the quiet stage are its terms, and history moves the sum by LMR_HISTORY_STEP for each LMR_HISTORY_DIV of
- * history, a fraction of a ply, capped at LMR_HISTORY_MAX steps.
- * Features: Late_Move_Reductions, Improving.
- */
-export const LMR_MIN_DEPTH = 3;
-export const LMR_BASE = -77;
-export const LMR_DIV = 2211;
-export const LMR_NON_PV = 1350;
+export const BUDGET_SELECTIVE = 1;
+export const BUDGET_BASE = 294;
+export const BUDGET_RANK_SCALE = 214;
+export const BUDGET_KILLER = 256;
+export const BUDGET_NOISY_BASE = -386;
+export const BUDGET_NOISY_SCALE = 100;
+export const BUDGET_NON_PV = 243;
 /**
  * 1: the non-PV term skips a node whose TT entry has the PV bit, a node that is or was on a PV (Berserk f05f9dc
  * Negamax); qsearch then keeps the bit when it stores. 0 turns it off. Clockwork 04f2f0e Worker::search takes a ply
@@ -771,47 +766,75 @@ export const LMR_NON_PV = 1350;
  * Feature: Late_Move_Reductions.
  */
 export const LMR_TT_PV = 1;
-export const LMR_NOT_IMPROVING = 1005;
-export const LMR_EARLY_STAGE = 1037;
-export const LMR_HISTORY_STEP = 1121;
-export const LMR_HISTORY_DIV = 12921;
-export const LMR_HISTORY_MAX = 2;
+export const BUDGET_NOT_IMP = 217;
+export const BUDGET_CUT = 251;
+export const BUDGET_TT_NOISY = 157;
+export const BUDGET_FAIL_HIGH = 213;
+export const BUDGET_FH_COUNT = 3;
 /**
- * Terms that reduce more, in 1/1024 ply, at Clockwork 641d9f5 Worker::search's tuned values: a cut node (Weiss 95b0951
- * AlphaBeta adds two plies); a quiet when the TT move is noisy; a node whose children have failed high more than
- * LMR_FAIL_HIGH_COUNT times; and each time a move has raised alpha here. 0 turns a term off.
+ * Binary quiet LMR reduction step added at interior PV nodes once an earlier move has raised alpha
+ * (Reckless 6ea5b016 search; rejected: Viridithas 72c28e05 search and Stormphrax 27b35095 search linear
+ * raise counts, Stockfish ebcea3ef search node-depth decrement, and feeding the step into PV budgetPrunes
+ * or searchRoot). Applied only to LMR reducedRaw so PV quiet tails and root moves stay unpruned. 0 turns it off.
  * Feature: Late_Move_Reductions.
  */
-export const LMR_CUT_NODE = 1236;
-export const LMR_TT_NOISY = 1024;
-export const LMR_FAIL_HIGH = 983;
-export const LMR_FAIL_HIGH_COUNT = 3;
-export const LMR_ALPHA_RAISE = 565;
+export const BUDGET_ALPHA_RAISE = 158;
+export const BUDGET_HIST_STEP = 220;
+export const BUDGET_NOISY_HIST_STEP = 128;
+/** clamp on the 1/256-ply history budget adjustment (`budgetHistTerm`) */
+export const BUDGET_HIST_MAX = 513;
 /**
- * Late move reductions on noisy moves: their own base and divisor, Weiss 95b0951 InitReductions' 0.38 +
- * ln d ln m / 3.76, restated for a sum where 0 is no reduction and a node neither PV nor improving adds 2. Capture
- * history moves it by whole steps, at Weiss AlphaBeta's divisor 8870 scaled from its table's limit 14387 to 16384. A
- * depth of 200 turns them off. Feature: Late_Move_Reductions.
+ * Continuous score-distance budget cost (Nalwald dbb8db6 search.nim futilityReduction, Nalwald 6d2023a search.nim;
+ * rejected: depth-capped futility walls of Ethereal 0e47e9b search and Clockwork 662c568 Worker::search bad-noisy
+ * loop break). The baseline widens linearly with remaining budget (`BUDGET_SCORE_PER` cp per ply past 1 ply) so deep
+ * sacrifices and counterattacks stay protected without a hard depth cliff. Feature: Futility_Pruning.
  */
-export const LMR_NOISY_MIN_DEPTH = 3;
-export const LMR_NOISY_BASE = -1608;
-export const LMR_NOISY_DIV = 3942;
-export const LMR_NOISY_HISTORY_DIV = 8076;
+export const BUDGET_SCORE_BASE = 135;
+export const BUDGET_SCORE_PER = 95;
+export const BUDGET_SCORE_DIV = 127;
+export const BUDGET_SCORE_MAX = 1038;
+/**
+ * Negative budget floor for unified move pruning (Phalanx XII, Nalwald 6d2023a search.nim): widened near root and
+ * on extended tips by BUDGET_TIP_PROTECT, and linearly widened below 3 plies by BUDGET_FLOOR_HORIZON (Ratchet's own
+ * continuous horizon guard against depth 1-2 quiet-tail over-pruning; rejected: fixed depth-capped futility walls
+ * of Ethereal 0e47e9b search and Clockwork 662c568 Worker::search, and aggressive deep floor cuts).
+ * Features: Depth#Fractional_Plies, Futility_Pruning.
+ */
+export const BUDGET_PRUNE_FLOOR = 419;
+export const BUDGET_TIP_PROTECT = 366;
+export const BUDGET_FLOOR_HORIZON = 254;
+
+/**
+ * SEE pruning, Ethereal 12.75 search: budget <= SEE_DEPTH plies, quiets below
+ * `min(0, -((SEE_QUIET * budget) >> 8) - ((hNorm * SEE_HISTORY) >> 8))`, bad captures below
+ * `-((SEE_NOISY * b16 * b16) >> 8)` in SEE_VALUE's 100-cp unit. Feature: Static_Exchange_Evaluation#Pruning.
+ */
+export const SEE_DEPTH = 9;
+export const SEE_QUIET = 42;
+export const SEE_NOISY = 20;
+/**
+ * Quiet SEE margin shift in SEE_VALUE cp per 1x running mean |hist|, clamped so the threshold never exceeds 0
+ * (Clockwork f236181 Worker::search's history-shifted quiet SEE bar over Ratchet's EMA-normalized history; raw
+ * unnormalized sums and Stockfish 17's capture-history SEE shift are not taken).
+ * Feature: Static_Exchange_Evaluation#Pruning.
+ */
+export const SEE_HISTORY = 32;
+
 /**
  * The re-search after a reduced search beats alpha: a ply deeper if it beat the best by more than LMR_DEEPER,
  * Clockwork 641d9f5 Worker::search's 94 by its PAWN_MAT middlegame pawn 112; else a ply shallower if it beat the best
- * by less than LMR_SHALLOWER per ply of depth. 100000000 and 0 turn them off.
+ * by less than LMR_SHALLOWER per ply of budget. 100000000 and 0 turn them off.
  * Feature: Late_Move_Reductions#Re-searches.
  */
-export const LMR_DEEPER = 169;
-export const LMR_SHALLOWER = 3;
+export const LMR_DEEPER = 42;
+export const LMR_SHALLOWER = 1;
 /** 1: a quiet's continuation history takes the re-search's result; 0 turns it off */
 export const LMR_CONT_UPDATE = 1;
 
 // ------------------------ search: move ordering and history
 
 /** SEE values by piece type (none, P, N, B, R, Q, K); the king is never captured */
-export const SEE_VALUE: StaticArray<i32> = [0, 400, 1200, 1200, 2000, 3600, 0];
+export const SEE_VALUE: StaticArray<i32> = [0, 100, 300, 300, 500, 900, 0];
 
 /** most valuable victim by piece type, Clockwork 641d9f5 score_move. Feature: MVV-LVA. */
 export const MVV: StaticArray<i32> = [0, 800, 2400, 2400, 4800, 7200, 0];
@@ -821,7 +844,7 @@ export const MVV: StaticArray<i32> = [0, 800, 2400, 2400, 4800, 7200, 0];
  * Clockwork 641d9f5 MovePicker::next's movepicker_see_capthist_divisor 51 at
  * its PAWN_MAT 112. Feature: Static_Exchange_Evaluation#Move_Ordering.
  */
-export const GOOD_CAPTURE_DIV = 14;
+export const GOOD_CAPTURE_DIV = 56;
 
 /**
  * 1: a queen promotion without a capture is picked among the captures, as Stockfish 10 make_promotions lists it, so a
@@ -841,20 +864,20 @@ export const PROMO_NOISY = 1;
  */
 export const THREAT_HISTORY = 1;
 export const PAWN_HISTORY = 1;
-export const HIST_DEEP_MARGIN = 217;
+export const HIST_DEEP_MARGIN = 54;
 /**
  * 1: capture history is also indexed by whether the opponent attacks the capture's from square and its to square
  * (Ethereal b0e3d52 underlying_capture_history). Each node that scores a capture then makes its attacked squares, a
  * quiescence node too. 0: by piece, square and victim alone, the first quarter of the table.
- * Features: History_Heuristic#Capture_History, Threat_History.
+ * Features: Capture_History, Threat_History.
  */
 export const CAPTURE_THREATS = 1;
 
 /**
- * 1: the move six plies back orders quiets and takes their bonus, Clockwork 3dd022c History::get_conthist and
- * update_quiet_stats; 0 turns it off. It stays out of the history sum that pruning and reductions read, as the 4-ply
- * table does. Stockfish 7cdd5e89 update_continuation_histories gives this table a smaller bonus, the form not taken.
- * Feature: History_Heuristic#Continuation_History.
+ * 1: the move six plies back joins the unified 6-table quiet score read by ordering, pruning, and LMR, and takes
+ * residual updates (Clockwork 3dd022c History::get_conthist and update_quiet_stats); 0 turns it off.
+ * Stockfish 7cdd5e89 update_continuation_histories gives this table a smaller independent bonus, the form not taken.
+ * Feature: Continuation_History.
  */
 export const CONT6 = 1;
 
@@ -862,23 +885,23 @@ export const CONT6 = 1;
  * History bonus and malus, Weiss c735b8f Bonus and Malus:
  * min(2418, 251 d - 267) and min(693, 532 d - 163). Feature: History_Heuristic.
  */
-export const HIST_BONUS_MUL = 350;
-export const HIST_BONUS_SUB = 202;
-export const HIST_BONUS_MAX = 2184;
-export const HIST_MALUS_MUL = 543;
+export const HIST_BONUS_MUL = 361;
+export const HIST_BONUS_SUB = 246;
+export const HIST_BONUS_MAX = 2330;
+export const HIST_MALUS_MUL = 542;
 export const HIST_MALUS_SUB = 151;
-export const HIST_MALUS_MAX = 708;
+export const HIST_MALUS_MAX = 707;
 /**
  * 1: a fail high, or a TT cut on a lower bound, takes the malus of depth + 1 from the continuation entries of the
  * parent's move, when that move is quiet and was the first one played at its node (at a TT cut: the first or second).
  * Stockfish 11 update_all_stats' and search's "extra penalty". 0 turns it off. Stockfish also counts the parent's
- * first killer. Feature: History_Heuristic#Continuation_History.
+ * first killer. Feature: Continuation_History.
  */
 export const HIST_PRIOR_MALUS = 1;
 /**
  * From this depth, or at any depth at a PV node, a node where no move raised alpha gives the bonus to the continuation
  * entries of the parent's quiet move, which caused the fail low (Stockfish 8fd34d77 search; Stockfish 11 search's
- * depth 3). 0 turns it off. Feature: History_Heuristic#Continuation_History.
+ * depth 3). 0 turns it off. Feature: Continuation_History.
  */
 export const HIST_PRIOR_BONUS_DEPTH = 3;
 /**
@@ -888,16 +911,16 @@ export const HIST_PRIOR_BONUS_DEPTH = 3;
  * Weiss c735b8f AlphaBeta and Ethereal 12.75 search. Stockfish also sets the killer and moves capture history
  * there, the parts not taken. Feature: History_Heuristic.
  */
-export const HIST_ALPHA_BONUS = 69;
+export const HIST_ALPHA_BONUS = 67;
 
 // ------------------------ search: quiescence
 
 /**
  * qsearch futility, the per-capture shape of Stash f91e750 qsearch: a capture that gives no check is skipped if stand
- * pat + its victim's MAT_EG + QS_DELTA cannot reach alpha. QS_DELTA is Stash's 98 at its PAWN_MG_SCORE 103, where
- * vendor/cpw/pages/Delta_Pruning.wiki names 200 centipawns, which is 800 here. The victim is in the eval's unit, as
- * stand pat and alpha are, so SEE_VALUE, which is narrower, does not fit this test. Ethereal 12.75 qsearch's one test
- * per node, on the best capture, is the form rejected.
+ * pat + its victim's endgame value (MAT_EG) + QS_DELTA cannot reach alpha. QS_DELTA is Stash's
+ * 98 at its PAWN_MG_SCORE 103, where vendor/cpw/pages/Delta_Pruning.wiki names 200 centipawns. The
+ * victim is in the eval's unit, as stand pat and alpha are, so SEE_VALUE, which is narrower, does not fit this test.
+ * Ethereal 12.75 qsearch's one test per node, on the best capture, is the form rejected.
  * QS_SEE 1: when stand pat + QS_DELTA alone cannot reach alpha, a capture that wins nothing by SEE is skipped too
  * (Stash 007850d qsearch); 0 turns it off.
  * Features: Delta_Pruning, Quiescence_Search.
@@ -905,9 +928,16 @@ export const HIST_ALPHA_BONUS = 69;
  * searched (Weiss 95b0951 Quiescence); 0 searches every evasion, as Stash does. Stockfish 15 qsearch stops after two
  * quiet evasions, the form not taken.
  */
-export const QS_DELTA = 550;
+export const QS_DELTA = 138;
 export const QS_SEE = 1;
 export const QS_EVASIONS = 1;
+/**
+ * Out of check in qsearch, once this many captures have been seen and best is above a mate score, skip later
+ * non-checking captures that do not recapture on the previous move's square (Stockfish 93b14a17 qsearch,
+ * Reckless d14dc298 qsearch; rejected: Halogen 46826d5f without exemptions and Stormphrax 50b7f891 limit of 3).
+ * 0 turns it off for the window gate. Feature: Quiescence_Search.
+ */
+export const QS_MOVE_LIMIT = 2;
 
 // ------------------------ search: correction history
 
@@ -917,19 +947,19 @@ export const QS_EVASIONS = 1;
  * weighs 1 + depth, at most 16, of 256.
  * Feature: Static_Evaluation_Correction_History.
  */
-export const CORR_MAX = 208;
+export const CORR_MAX = 52;
 /**
  * 1: a sixth table, by the last two moves, corrects the static eval (Clockwork e774be4 History::get_correction); 0
  * turns it off. Each table has its own weight out of 256 (Weiss 2a3f84c GetCorrectionHistory; unweighted Stash dcc25ed
  * sum not taken). Feature: Static_Evaluation_Correction_History.
  */
 export const CORR_CONT = 1;
-export const CORR_W_PAWN = 371;
-export const CORR_W_NONPAWN_US = 258;
-export const CORR_W_NONPAWN_THEM = 274;
-export const CORR_W_MINOR = 376;
-export const CORR_W_MAJOR = 315;
-export const CORR_W_CONT = 357;
+export const CORR_W_PAWN = 367;
+export const CORR_W_NONPAWN_US = 254;
+export const CORR_W_NONPAWN_THEM = 256;
+export const CORR_W_MINOR = 372;
+export const CORR_W_MAJOR = 328;
+export const CORR_W_CONT = 360;
 /**
  * Decoupled Ridge-LMS correction update, Ratchet's own form: each table decays by CORR_GAMMA_* / 256 and steps by
  * ((SQRT_W[min(10, depth)] * CORR_STEP_* + 8) >> 4) / 256 of the residual, with slow tables (pawns and pieces)
@@ -940,57 +970,71 @@ export const CORR_W_CONT = 357;
 export const CORR_GAMMA_PAWN = 2;
 export const CORR_GAMMA_PIECE = 5;
 export const CORR_GAMMA_CONT = 16;
-export const CORR_STEP_PAWN = 9;
+export const CORR_STEP_PAWN = 8;
 export const CORR_STEP_PIECE = 15;
 export const CORR_STEP_CONT = 21;
-export const CORR_HUBER = 484;
+export const CORR_HUBER = 138;
 
 // ---------------------------------------------------------------- time
+// Fractional constants use the uniform 1/4096 binary radix so tuning builds expose each as a standard UCI spin option.
 
 /**
- * Weiss c735b8f InitTimeManagement: sudden death uses a share of the time left,
- * at most 0.2 of the clock; its 0.022 scaled so that the soft limit's score
- * factor keeps mean time use. Feature: Time_Management.
+ * Weiss c735b8f InitTimeManagement: sudden death uses a share of the time left
+ * (out of 4096), at most TM_SHARE_CAP (out of 4096) of the clock; its 0.022
+ * scaled so that the soft limit's score factor keeps mean time use. Feature: Time_Management.
  */
-export const TM_SHARE = 0.0296;
-export const TM_SHARE_CAP = 0.2;
-/** with moves to go, 0.7 over min(moves to go, 50) (Weiss c735b8f InitTimeManagement). Feature: Time_Management. */
-export const TM_MTG_SHARE = 0.7;
+export const TM_SHARE = 121;
+export const TM_SHARE_CAP = 819;
+/**
+ * With moves to go, soft share out of 4096 over min(moves to go, TM_MTG_CAP) + TM_MTG_PAD
+ * (Ethereal 0e47e9b tm_init denominator pad; Weiss c735b8f InitTimeManagement's unpadded
+ * 0.7 / mtg hoards early clock, and an unpadded higher share spends the reserve too close to
+ * the control). The cyclic hard multiplier caps TM_HARD_MUL at (TM_MTG_HARD_BASE +
+ * TM_MTG_HARD_PER * mtg) / 4096 (Stockfish 19 TimeManagement::init maxScale 1.3 + 0.11 * mtg).
+ * Features: Time_Management, Time_Management#Soft_Bound.
+ */
+export const TM_MTG_SHARE = 5325;
 export const TM_MTG_CAP = 50;
+export const TM_MTG_PAD = 3;
+export const TM_MTG_HARD_BASE = 5325;
+export const TM_MTG_HARD_PER = 451;
 /** the increments counted ahead (Weiss c735b8f InitTimeManagement's 50). Feature: Time_Management. */
-export const TM_INC_MOVES = 50.0;
+export const TM_INC_MOVES = 50;
 /**
- * With an increment under the overhead, the moves counted ahead per millisecond
- * of clock: Stockfish 23493de0 TimeManagement::init's one per 20 ms, so the
- * count falls under one second. Feature: Time_Management.
+ * With an increment under the overhead, caps the multi-move net overhead reserve at this
+ * share (out of 4096) of the clock. Replaces Stockfish 23493de0 TimeManagement::init's
+ * one-move-per-20-ms fall (which held back half of a low clock); single-overhead deduction
+ * (Ethereal 60f4d5c tm_init, Lynx ae1c2768 TimeManager.cs) is rejected for flagging in
+ * ultra-fast sudden death. Feature: Time_Management.
  */
-export const TM_INC_MOVES_PER_MS = 0.05;
+export const TM_SD_RESERVE_CAP = 614;
 /**
- * Hard limit: 5 times the soft one, at most 0.8 of the clock
- * (Weiss c735b8f InitTimeManagement). Feature: Time_Management#Soft_Bound.
+ * Hard limit: multiplier (out of 4096) of the soft limit, at most TM_HARD_CAP
+ * (out of 4096) of the clock (Weiss c735b8f InitTimeManagement). Feature: Time_Management#Soft_Bound.
  */
-export const TM_HARD_MUL = 5.0;
-export const TM_HARD_CAP = 0.8;
+export const TM_HARD_MUL = 20480;
+export const TM_HARD_CAP = 3277;
 /** clock milliseconds held back per move for the host and the match runner */
-export const TM_OVERHEAD = 10.0;
+export const TM_OVERHEAD = 10;
 /**
- * Node share of the best move, Weiss 1401211 IterativeDeepening's form with Weiss 693b322 IterativeDeepening's values:
- * stop past soft * (0.52 + 3.73 * (1 - share)). 1401211 measured 0.5 + 2.5 beside its live `uncertain` veto; 693b322
- * tuned these after Weiss 7608ca3 AspirationWindow left that veto always false. Feature: Best_Move_Node_Share.
+ * Node share of the best move (out of 4096), Weiss 1401211 IterativeDeepening's form with Weiss 693b322
+ * IterativeDeepening's values: stop past soft * (0.52 + 3.73 * (1 - share)). 1401211 measured 0.5 + 2.5 beside its
+ * live `uncertain` veto; 693b322 tuned these after Weiss 7608ca3 AspirationWindow left that veto always false.
+ * Feature: Best_Move_Node_Share.
  */
-export const TM_NODE_BASE = 0.52;
-export const TM_NODE_MUL = 3.73;
+export const TM_NODE_BASE = 2130;
+export const TM_NODE_MUL = 15278;
 /**
- * Score fall over three iterations, Berserk 787b2e1b Search: the soft limit
- * times 0.1127 + 0.0262 per centipawn, within 0.5028 and 1.6561; an NNUE-era
- * value, read as 4 units per centipawn. Feature: Extra_Time_on_Falling_Score.
+ * Score fall over three iterations, Berserk 787b2e1b Search: base, per-cp slope,
+ * min, and max all out of 4096 (0.113 + 0.026 per cp, within 0.503 and 1.656).
+ * Feature: Extra_Time_on_Falling_Score.
  */
-export const TM_FALL_BASE = 0.1127;
-export const TM_FALL_PER = 0.00655;
-export const TM_FALL_MIN = 0.5028;
-export const TM_FALL_MAX = 1.6561;
+export const TM_FALL_BASE = 462;
+export const TM_FALL_PER = 107;
+export const TM_FALL_MIN = 2059;
+export const TM_FALL_MAX = 6783;
 /**
- * The soft limit with one legal move, Weiss d7d1334 IterativeDeepening's cap.
+ * The soft limit in milliseconds with one legal move, Weiss d7d1334 IterativeDeepening's cap.
  * Feature: Time_Management#Premature_Termination.
  */
-export const TM_ONE_MOVE = 500.0;
+export const TM_ONE_MOVE = 500;

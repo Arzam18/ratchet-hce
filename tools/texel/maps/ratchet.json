@@ -7,7 +7,7 @@
  },
  "defaults": {
   "type": "i32",
-  "step": 4
+  "step": 1
  },
  "blocks": [
   {
@@ -505,28 +505,6 @@
    ]
   },
   {
-   "name": "FAR_KNIGHT_MG",
-   "size": 4,
-   "layout": "count",
-   "sources": [
-    {
-     "file": "params.ts",
-     "symbol": "FAR_KNIGHT_MG"
-    }
-   ]
-  },
-  {
-   "name": "FAR_KNIGHT_EG",
-   "size": 4,
-   "layout": "count",
-   "sources": [
-    {
-     "file": "params.ts",
-     "symbol": "FAR_KNIGHT_EG"
-    }
-   ]
-  },
-  {
    "name": "BISHOP_PAIR_MG",
    "sources": [
     {
@@ -617,60 +595,6 @@
     {
      "file": "params.ts",
      "symbol": "ROOK_FILE_EG"
-    }
-   ]
-  },
-  {
-   "name": "ROOK_QUEEN_FILE_MG",
-   "sources": [
-    {
-     "file": "params.ts",
-     "symbol": "ROOK_QUEEN_FILE_MG"
-    }
-   ]
-  },
-  {
-   "name": "ROOK_QUEEN_FILE_EG",
-   "sources": [
-    {
-     "file": "params.ts",
-     "symbol": "ROOK_QUEEN_FILE_EG"
-    }
-   ]
-  },
-  {
-   "name": "ROOK_TRAPPED_MG",
-   "sources": [
-    {
-     "file": "params.ts",
-     "symbol": "ROOK_TRAPPED_MG"
-    }
-   ]
-  },
-  {
-   "name": "ROOK_TRAPPED_EG",
-   "sources": [
-    {
-     "file": "params.ts",
-     "symbol": "ROOK_TRAPPED_EG"
-    }
-   ]
-  },
-  {
-   "name": "ROOK_BURIED_MG",
-   "sources": [
-    {
-     "file": "params.ts",
-     "symbol": "ROOK_BURIED_MG"
-    }
-   ]
-  },
-  {
-   "name": "ROOK_BURIED_EG",
-   "sources": [
-    {
-     "file": "params.ts",
-     "symbol": "ROOK_BURIED_EG"
     }
    ]
   },
@@ -1458,14 +1382,54 @@
   { "name": "BISHOP_BAD_PAWNS_EG", "sources": [{ "file": "params.ts", "symbol": "BISHOP_BAD_PAWNS_EG" }] },
   { "name": "BISHOP_XRAY_PAWNS_MG", "sources": [{ "file": "params.ts", "symbol": "BISHOP_XRAY_PAWNS_MG" }] },
   { "name": "BISHOP_XRAY_PAWNS_EG", "sources": [{ "file": "params.ts", "symbol": "BISHOP_XRAY_PAWNS_EG" }] },
-  { "name": "BISHOP_KING_RING_MG", "sources": [{ "file": "params.ts", "symbol": "BISHOP_KING_RING_MG" }] },
-  { "name": "BISHOP_KING_RING_EG", "sources": [{ "file": "params.ts", "symbol": "BISHOP_KING_RING_EG" }] },
-  { "name": "SPACE_MG", "sources": [{ "file": "params.ts", "symbol": "SPACE_MG" }] },
-  { "name": "SPACE_EG", "sources": [{ "file": "params.ts", "symbol": "SPACE_EG" }] },
   { "name": "PASSED_ENEMY_ROOK_BEHIND_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_ENEMY_ROOK_BEHIND_MG" }] },
   { "name": "PASSED_ENEMY_ROOK_BEHIND_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_ENEMY_ROOK_BEHIND_EG" }] },
-  { "name": "PASSED_DEFENDED_STOP_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_DEFENDED_STOP_MG" }] },
-  { "name": "PASSED_DEFENDED_STOP_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_DEFENDED_STOP_EG" }] },
-  { "name": "PASSED_SQUARE_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_SQUARE_EG" }] }
+  { "name": "PASSED_OWN_BLOCKED_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_OWN_BLOCKED_MG" }] },
+  { "name": "PASSED_OWN_BLOCKED_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_OWN_BLOCKED_EG" }] },
+  { "name": "PASSED_DEFENDED_STOP_SAFE_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_DEFENDED_STOP_SAFE_MG" }] },
+  { "name": "PASSED_DEFENDED_STOP_SAFE_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_DEFENDED_STOP_SAFE_EG" }] },
+  { "name": "PASSED_DEFENDED_STOP_ATT_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_DEFENDED_STOP_ATT_MG" }] },
+  { "name": "PASSED_DEFENDED_STOP_ATT_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_DEFENDED_STOP_ATT_EG" }] },
+  { "name": "PASSED_OUR_KING_AHEAD_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_OUR_KING_AHEAD_MG" }] },
+  { "name": "PASSED_OUR_KING_AHEAD_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_OUR_KING_AHEAD_EG" }] },
+  { "name": "PASSED_ENEMY_KING_AHEAD_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_ENEMY_KING_AHEAD_MG" }] },
+  { "name": "PASSED_ENEMY_KING_AHEAD_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_ENEMY_KING_AHEAD_EG" }] },
+  { "name": "PASSED_MULTI_CONN_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_MULTI_CONN_MG" }] },
+  { "name": "PASSED_MULTI_CONN_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_MULTI_CONN_EG" }] },
+  { "name": "PASSED_MULTI_SPLIT_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_MULTI_SPLIT_MG" }] },
+  { "name": "PASSED_MULTI_SPLIT_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_MULTI_SPLIT_EG" }] },
+  {
+   "name": "PIECE_OWN_PAWN_MG",
+   "size": 4,
+   "layout": "count",
+   "sources": [{ "file": "params.ts", "symbol": "PIECE_OWN_PAWN_MG" }]
+  },
+  {
+   "name": "PIECE_OWN_PAWN_EG",
+   "size": 4,
+   "layout": "count",
+   "sources": [{ "file": "params.ts", "symbol": "PIECE_OWN_PAWN_EG" }]
+  },
+  {
+   "name": "PIECE_ENE_PAWN_MG",
+   "size": 4,
+   "layout": "count",
+   "sources": [{ "file": "params.ts", "symbol": "PIECE_ENE_PAWN_MG" }]
+  },
+  {
+   "name": "PIECE_ENE_PAWN_EG",
+   "size": 4,
+   "layout": "count",
+   "sources": [{ "file": "params.ts", "symbol": "PIECE_ENE_PAWN_EG" }]
+  },
+  { "name": "PASSED_SQUARE_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_SQUARE_EG" }] },
+  { "name": "PASSED_OUR_KING_PROMO_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_OUR_KING_PROMO_MG" }] },
+  { "name": "PASSED_OUR_KING_PROMO_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_OUR_KING_PROMO_EG" }] },
+  { "name": "PASSED_THEIR_KING_PROMO_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_THEIR_KING_PROMO_MG" }] },
+  { "name": "PASSED_THEIR_KING_PROMO_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_THEIR_KING_PROMO_EG" }] },
+  { "name": "PASSED_AHEAD_ENEMY_MG", "sources": [{ "file": "params.ts", "symbol": "PASSED_AHEAD_ENEMY_MG" }] },
+  { "name": "PASSED_AHEAD_ENEMY_EG", "sources": [{ "file": "params.ts", "symbol": "PASSED_AHEAD_ENEMY_EG" }] },
+  { "name": "ROOK_QUEEN_FILE_MG", "sources": [{ "file": "params.ts", "symbol": "ROOK_QUEEN_FILE_MG" }] },
+  { "name": "ROOK_QUEEN_FILE_EG", "sources": [{ "file": "params.ts", "symbol": "ROOK_QUEEN_FILE_EG" }] }
  ]
 }

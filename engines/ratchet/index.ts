@@ -9,32 +9,39 @@
  * - goWindow() is one windowed search from every table empty, for the window gate.
  */
 export { initCore, clear, put, setState, playMove, legalMoves, rootMove, perft, checkedWalk } from "../../core/index";
-export { nodesSearched } from "./search";
-export { setNodeLimit, timeTrace } from "./time";
-import { KING, MAX_MOVES } from "../../core/constants";
+export { explain, explainPtr } from "./explain";
+export { addSearchMove, beginSearchMoves, clearSearchMoves, nodesSearched, searchTrace, setMultiPv } from "./search";
+export { setNodeLimit, setSoftNodes, timeTrace } from "./time";
+import { KING, MAX_MOVES, PAWN } from "../../core/constants";
 import { initCore, legalMoves } from "../../core/index";
 import { generateMoves } from "../../core/movegen";
 import { bb, castling, setState, side } from "../../core/position";
 import { UNITS_PER_CP, clearEvalCache, evalWith, evaluateScratch, initEval } from "./eval";
-import { scratchPsq } from "./psq";
+import { scratchMatEg, scratchMatMg, scratchPsq } from "./psq";
 import { clearCorrection } from "./correction";
 import { initCycle } from "./cycle";
 import { clearPawns } from "./pawns";
+import { pnpEval, setBenchPnp } from "./pnp";
+import { ppRelEval, setBenchPpRel } from "./pprel";
 import { clearHistory } from "./history";
 import {
   MAX_DEPTH,
+  activePvLength,
+  activePvLineIndex,
   bestScore,
+  clearSearchMoves,
   completedDepth,
   hostScore,
   initSearch,
   pvAt,
-  rootPvLen,
   searchWindow,
   think,
 } from "./search";
 import {
   doMove,
   majorKey,
+  matEg,
+  matMg,
   minorKey,
   nonPawnKey,
   pawnKey,
@@ -55,7 +62,7 @@ import { ttAlloc, ttClear, ttEnable, ttHashfull } from "./tt";
  * the version `id name` reports: major << 16 | minor << 8 | patch; tools/tree.sh reads this line into the tree's
  * PLAYER, which names a rating's row
  */
-const VERSION = (0 << 16) | (5 << 8) | 0;
+const VERSION = (0 << 16) | (5 << 8) | 1;
 
 /**
  * The table init allocates: a fresh search's, so bench and the node signature
@@ -98,6 +105,7 @@ export function version(): i32 {
 /** the best move from a fresh search to `depth`, or 0 when the position has no legal move */
 export function go(depth: i32): i32 {
   clearTables();
+  clearSearchMoves();
   noClock();
   refresh();
   return think(min(depth, MAX_DEPTH));
@@ -114,6 +122,7 @@ export function goClock(timeMs: f64, incMs: f64, movesToGo: i32, moveTimeMs: f64
   startClock(timeMs, incMs, movesToGo, moveTimeMs, legalMoves());
   const best = think(depth > 0 ? min(depth, MAX_DEPTH) : MAX_DEPTH);
   setNodeLimit(-1);
+  clearSearchMoves();
   return best;
 }
 
@@ -124,6 +133,7 @@ export function goClock(timeMs: f64, incMs: f64, movesToGo: i32, moveTimeMs: f64
  */
 export function goWindow(alpha: i32, beta: i32, depth: i32, table: i32): i32 {
   clearTables();
+  clearSearchMoves();
   noClock();
   refresh();
   ttEnable(table != 0);
@@ -155,11 +165,15 @@ export function hashfull(): i32 {
 }
 
 export function pvLength(): i32 {
-  return rootPvLen;
+  return activePvLength();
 }
 
 export function pvMove(i: i32): i32 {
   return pvAt(i);
+}
+
+export function pvLine(): i32 {
+  return activePvLineIndex();
 }
 
 /** the static eval of the core's position for the side to move, in centipawns, from params.ts */
@@ -184,6 +198,7 @@ const walkMoves = new StaticArray<i32>(64 * MAX_MOVES);
 function stateDiffers(): i32 {
   const wKing = <i32>ctz(bb[KING]);
   const bKing = <i32>ctz(bb[8 | KING]);
+  if (matMg != scratchMatMg() || matEg != scratchMatEg()) return 1;
   if (resolvePsq(wKing, bKing) != scratchPsq() || pawnKey != scratchPawnKey()) return 1;
   if (evalWith(true) != evaluateScratch()) return 1;
   if (nonPawnKey[0] != scratchNonPawnKey(0) || nonPawnKey[1] != scratchNonPawnKey(1)) return 1;
@@ -215,8 +230,8 @@ export function evalWalk(depth: i32): i32 {
 
 // ------------------------------------------------------------------ eval bench
 
-/** a position in the eval bench's set: bb, then side, castling and the packed sum, then the pawn key */
-const BENCH_WORDS = 18;
+/** a position in the eval bench's set: bb, side/castling/packed psq, pawn key, pnp sum, and packed material */
+const BENCH_WORDS = 20;
 /** allocated by evalBenchInit, so a build that plays never holds the set */
 let benchSet = changetype<StaticArray<u64>>(0);
 let benchCount = 0;
@@ -233,8 +248,13 @@ export function evalBenchAdd(): void {
   const at = benchCount++ * BENCH_WORDS;
   for (let i = 0; i < 16; i++) benchSet[at + i] = bb[i];
   const packed = resolvePsq(<i32>ctz(bb[KING]), <i32>ctz(bb[8 | KING]));
+  const pnp = pnpEval(bb[PAWN] | bb[8 | PAWN]);
+  const pieces = (bb[0] | bb[8]) & ~(bb[PAWN] | bb[8 | PAWN] | bb[KING] | bb[8 | KING]);
+  const ppr = ppRelEval(pieces);
   benchSet[at + 16] = <u64>side | (<u64>castling << 1) | (<u64><u32>packed << 32);
   benchSet[at + 17] = pawnKey;
+  benchSet[at + 18] = <u64><u32>pnp | (<u64><u32>ppr << 32);
+  benchSet[at + 19] = (<u64><u32>matMg) | ((<u64><u32>matEg) << 32);
 }
 
 /**
@@ -254,7 +274,11 @@ export function evalBenchRun(reps: i32, withEval: bool): i32 {
       setState(<i32>state & 1, <i32>(state >> 1) & 15, -1, 0, 1);
       setPawnKey(set[at + 17]);
       const packed = <i32>(state >> 32);
-      setBenchPsq(packed);
+      const mWord = set[at + 19];
+      setBenchPsq(<i32>mWord, <i32>(mWord >> 32), packed);
+      const pWord = set[at + 18];
+      setBenchPnp(<i32>pWord);
+      setBenchPpRel(<i32>(pWord >> 32));
       sum = sum * 31 + (withEval ? evalWith(true) : packed);
     }
   }

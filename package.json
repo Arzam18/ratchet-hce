@@ -3,7 +3,7 @@
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",
-  "packageManager": "bun@1.4.2",
+  "packageManager": "bun@1.5.0",
   "scripts": {
     "typecheck": "bunx --bun tsc",
     "lint": "oxlint --type-aware host tools test bench",
@@ -13,7 +13,7 @@
     "build:wasm": "sh tools/build.sh",
     "build:stats": "sh tools/build.sh stats",
     "build:shadow": "sh tools/build.sh shadow",
-    "test": "bun test/perft.ts && bun test/state.ts && bun test/eval-mirror.ts && bun test/window.ts && bun test/wasi-signature.ts && bun test/stats-signature.ts",
+    "test": "bun test/run.ts",
     "bench": "bun bench/perft.ts",
     "bench:node": "node bench/perft.ts",
     "bench:deno": "deno run --allow-read bench/perft.ts",

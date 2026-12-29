@@ -35,6 +35,7 @@ import {
   putInt,
   readArgs,
   readInput,
+  writeBytes,
 } from "./wasi";
 
 /** the engine's functions, as the UCI front end calls them; host/wasm.ts Engine wraps the same exports */
@@ -59,13 +60,21 @@ export class UciEngine {
   goClock!: (timeMs: f64, incMs: f64, movesToGo: i32, moveTimeMs: f64, depth: i32) => i32;
   /** the node limit of the next goClock, which clears it */
   setNodeLimit!: (nodes: f64) => void;
+  /** toggles SoftNodes: when non-zero, `go nodes` stops between completed iterations */
+  setSoftNodes!: (on: i32) => void;
   setHash!: (mb: i32) => void;
+  setMultiPv!: (n: i32) => void;
+  beginSearchMoves!: () => void;
+  addSearchMove!: (m: i32) => void;
   newGame!: () => void;
   pvLength!: () => i32;
   pvMove!: (i: i32) => i32;
+  pvLine!: () => i32;
   nodes!: () => f64;
   hashfull!: () => i32;
   evaluate!: () => i32;
+  explain!: (mode: i32) => i32;
+  explainPtr!: () => usize;
   timeTrace!: (field: i32) => f64;
 }
 
@@ -116,12 +125,17 @@ let lastNodes: f64 = 0;
 /** the info line of an iteration's line, finished or cut and kept (host/uci/worker.ts onIteration) */
 @global export function uciIteration(depth: i32, score: i32, nodes: f64): i32 {
   if (quiet) return 0;
-  lastDepth = depth;
-  lastScore = score;
+  const line = engine.pvLine();
+  if (line == 1) {
+    lastDepth = depth;
+    lastScore = score;
+  }
   lastNodes = nodes;
   const ms = nowMs() - goStart;
   put("info depth ");
   putInt(depth);
+  put(" multipv ");
+  putInt(line);
   put(" score ");
   putScore(score);
   put(" nodes ");
@@ -473,6 +487,23 @@ let ownMs: f64 = NaN;
  */
 let timeRecord = false;
 
+function isGoKeyword(): bool {
+  return (
+    tokenIs("wtime") ||
+    tokenIs("btime") ||
+    tokenIs("winc") ||
+    tokenIs("binc") ||
+    tokenIs("movestogo") ||
+    tokenIs("movetime") ||
+    tokenIs("depth") ||
+    tokenIs("nodes") ||
+    tokenIs("infinite") ||
+    tokenIs("ponder") ||
+    tokenIs("mate") ||
+    tokenIs("searchmoves")
+  );
+}
+
 /**
  * `go`, the cursor after it: the side to move's limits and a node limit pass to the
  * engine, which times itself (host/uci/worker.ts go). In an infinite search the move
@@ -491,6 +522,23 @@ function go(): void {
     else if (tokenIs("depth")) depth = nextNumber();
     else if (tokenIs("nodes")) nodes = nextNumber();
     else if (tokenIs("infinite")) infinite = true;
+    else if (tokenIs("searchmoves")) {
+      engine.beginSearchMoves();
+      const n = engine.legalMoves();
+      while (nextToken()) {
+        if (isGoKeyword()) {
+          cursor = tokStart;
+          break;
+        }
+        for (let i = 0; i < n; i++) {
+          const m = engine.rootMove(i);
+          if (moveMatches(m)) {
+            engine.addSearchMove(m);
+            break;
+          }
+        }
+      }
+    }
   }
   const nodeLimited = !isNaN(nodes);
   if (nodeLimited) engine.setNodeLimit(Math.max(0, nodes));
@@ -534,11 +582,12 @@ function go(): void {
 }
 
 const RULES = ["none", "soft", "hard-between", "hard-inside", "host", "nodes"];
+const CAPS = ["none", "one", "share", "hard"];
 
 /**
  * `info string pgncomment tm ...`: the rule that ended the search, the clock's milliseconds it took, the two
- * limits, the soft limit's score and node factors, and the iterations the veto carried past the soft limit
- * (host/uci/worker.ts go).
+ * limits, the soft limit's score and node factors, the veto count, the raw best-move node share, and the
+ * startClock cap hit (host/uci/worker.ts go).
  */
 function timeTrace(): void {
   const rule = <i32>engine.timeTrace(0);
@@ -556,6 +605,13 @@ function timeTrace(): void {
   putRounded(engine.timeTrace(5), 3);
   put(" veto=");
   putInt(<i64>engine.timeTrace(6));
+  const bs = engine.timeTrace(7);
+  put(" bs=");
+  if (bs < 0) put("none");
+  else putRounded(bs, 3);
+  const cap = <i32>engine.timeTrace(8);
+  put(" cap=");
+  put(cap >= 0 && cap < CAPS.length ? CAPS[cap] : "none");
   endLine();
 }
 
@@ -624,7 +680,9 @@ function setOption(): void {
     }
   }
   if (nameIs("hash") && !isNaN(value)) engine.setHash(<i32>value);
+  if (nameIs("multipv") && !isNaN(value)) engine.setMultiPv(<i32>value);
   if (nameIs("timerecord")) timeRecord = valueTrue;
+  if (nameIs("softnodes")) engine.setSoftNodes(valueTrue ? 1 : 0);
 }
 
 function idName(): void {
@@ -654,7 +712,11 @@ function command(from: i32, to: i32): void {
     endLine();
     put("option name Threads type spin default 1 min 1 max 1");
     endLine();
+    put("option name MultiPV type spin default 1 min 1 max 256");
+    endLine();
     put("option name TimeRecord type check default false");
+    endLine();
+    put("option name SoftNodes type check default false");
     endLine();
     put("uciok");
     endLine();
@@ -671,9 +733,27 @@ function command(from: i32, to: i32): void {
   } else if (tokenIs("go")) {
     go();
   } else if (tokenIs("eval")) {
-    put("eval cp ");
-    putInt(engine.evaluate());
-    endLine();
+    let hasSub = false;
+    let mode = 0;
+    while (nextToken()) {
+      if (tokenIs("detail")) {
+        hasSub = true;
+      } else if (tokenIs("json")) {
+        hasSub = true;
+        mode |= 1;
+      } else if (tokenIs("quiet")) {
+        hasSub = true;
+        mode |= 2;
+      }
+    }
+    if (!hasSub) {
+      put("eval cp ");
+      putInt(engine.evaluate());
+      endLine();
+    } else {
+      const n = engine.explain(mode);
+      writeBytes(engine.explainPtr(), n);
+    }
   } else if (tokenIs("stop")) {
     stopped = true;
   } else if (tokenIs("quit")) {

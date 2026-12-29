@@ -62,6 +62,12 @@ const f6Of = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * MAX_PLY));
 
 /** the stage that gave the last move picked, by any ply: a caller reads it before it searches the move */
 export let pickedStage = 0;
+/**
+ * Capture history of the last move picked (captureHist for plain captures, 0 for TT moves, promotions and quiets):
+ * lets search.ts read capture history without redundant table reloads.
+ * Feature: Move_Ordering.
+ */
+export let pickedHist = 0;
 
 /** remaining unpicked quiets at `ply` during STAGE_QUIET, or -1 outside STAGE_QUIET; read only by STATS/SHADOW */
 @inline export function quietRemaining(ply: i32): i32 {
@@ -115,7 +121,7 @@ export let pickedStage = 0;
 
 /**
  * a capture's index in captureHist; `threats` is captureThreatsAt of its node, whose bits for the from and to squares
- * join the index (Ethereal b0e3d52 underlying_capture_history). Feature: History_Heuristic#Capture_History.
+ * join the index (Ethereal b0e3d52 underlying_capture_history). Feature: Capture_History.
  */
 @inline export function captureIndex(m: i32, threats: u64): i32 {
   const from = moveFrom(m);
@@ -151,12 +157,21 @@ export let pickedStage = 0;
   return s;
 }
 
+/** Tier-1 quiet history (butterfly, 1- and 2-ply continuation) for search readers, decoupled from Tier-2 ordering. */
+@inline export function quietTier1Score(m: i32, cm: i32, fm: i32, threats: u64): i32 {
+  const pt = pieceTo(m);
+  let s = <i32>butterfly[butterflyIndex(m, threats)];
+  if (cm >= 0) s += <i32>contHist[cm + pt];
+  if (fm >= 0) s += <i32>contHist[fm + pt];
+  return s;
+}
+
 /**
  * a quiet's order: butterfly plus 1-, 2- and 4-ply continuation history (Stockfish
  * 10 MovePicker::score<QUIETS>) plus the 6-ply (Clockwork 3dd022c History::get_conthist) plus pawn
  * history (Stockfish b0658f09 MovePicker::score<QUIETS>, Weiss 20c95ce GetQuietHistory); `cm`, `fm`, `f4` and `f6`
  * are -1 when there is no such move, and `threats` is the node's attacked squares.
- * Features: History_Heuristic, Threat_History, History_Heuristic#Continuation_History, Pawn_History.
+ * Features: History_Heuristic, Threat_History, Continuation_History, Pawn_History.
  */
 @inline export function quietScore(m: i32, cm: i32, fm: i32, f4: i32, f6: i32, threats: u64): i32 {
   const promo = movePromo(m);
@@ -258,6 +273,7 @@ export function nextMove(ply: i32, skipQuiets: bool): i32 {
     case STAGE_TT: {
       stage[ply] = STAGE_GEN_NOISY;
       pickedStage = STAGE_TT;
+      pickedHist = 0;
       return ttOf[ply];
     }
     case STAGE_GEN_NOISY: {
@@ -304,17 +320,20 @@ export function nextMove(ply: i32, skipQuiets: bool): i32 {
           }
           c++;
           if (m == tt) continue;
+          const h = (m & (7 << 12)) == 0 ? s - MVV[victimOf(m)] : 0;
           // Clockwork 26eccaa MovePicker::next: the bar for a good capture falls as its score rises, by a divisor.
           // Feature: Static_Exchange_Evaluation#Move_Ordering.
           if (!seeGe(m, -s / GOOD_CAPTURE_DIV)) {
             const b = badEnd[ply];
             MOVES[b] = m;
+            SCORES[b] = h;
             badEnd[ply] = b + 1;
             continue;
           }
           cur[ply] = c;
           stage[ply] = STAGE_GOOD_NOISY;
           pickedStage = STAGE_GOOD_NOISY;
+          pickedHist = h;
           return m;
         } while (c < e);
       }
@@ -325,6 +344,7 @@ export function nextMove(ply: i32, skipQuiets: bool): i32 {
       if (k && !skipQuiets && !isNoisy(k) && isLegal(k)) {
         stage[ply] = STAGE_GEN_QUIET;
         pickedStage = STAGE_KILLER;
+        pickedHist = 0;
         return k;
       }
       // falls through to STAGE_GEN_QUIET
@@ -335,7 +355,7 @@ export function nextMove(ply: i32, skipQuiets: bool): i32 {
         const e = generateQuiets(MOVES, from);
         cur[ply] = from;
         end[ply] = e;
-        if (isDefined(STATS) ? from < e : e - from > 1) {
+        if (from < e) {
           const cm = cmOf[ply];
           const fm = fmOf[ply];
           const f4 = f4Of[ply];
@@ -398,12 +418,19 @@ export function nextMove(ply: i32, skipQuiets: bool): i32 {
           const tt = ttOf[ply];
           const k = killerOf[ply];
           do {
-            const m = pickBest(c, e);
+            const best = e - c > 1 ? bestIndex(c, e) : c;
+            const m = MOVES[best];
+            const s = SCORES[best];
+            if (best != c) {
+              MOVES[best] = MOVES[c];
+              SCORES[best] = SCORES[c];
+            }
             c++;
             if (m == tt || m == k || (PROMO_NOISY != 0 && movePromo(m) == QUEEN)) continue;
             cur[ply] = c;
             stage[ply] = STAGE_QUIET;
             pickedStage = STAGE_QUIET;
+            pickedHist = 0;
             return m;
           } while (c < e);
         }
@@ -418,11 +445,13 @@ export function nextMove(ply: i32, skipQuiets: bool): i32 {
         const tt = ttOf[ply];
         do {
           const m = MOVES[c];
+          const h = SCORES[c];
           c++;
           if (m == tt) continue;
           cur[ply] = c;
           stage[ply] = STAGE_BAD_NOISY;
           pickedStage = STAGE_BAD_NOISY;
+          pickedHist = h;
           return m;
         } while (c < e);
       }

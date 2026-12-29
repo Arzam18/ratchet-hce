@@ -43,13 +43,20 @@ export interface CorePosition {
 interface Search {
   go(depth: number): number;
   setHash(mb: number): void;
+  setMultiPv?(n: number): void;
+  beginSearchMoves?(): void;
+  clearSearchMoves?(): void;
+  addSearchMove?(m: number): void;
   newGame(): void;
   pvLength(): number;
   pvMove(i: number): number;
+  pvLine?(): number;
   nodesSearched(): number;
   searchScore(): number;
   searchDepth(): number;
   evaluate(): number;
+  explain?(mode: number): number;
+  explainPtr?(): number;
   /** present only in a tuning build */
   tuneSet?(id: number, value: number): void;
   /** the Ratchet engine's version, major << 16 | minor << 8 | patch */
@@ -60,6 +67,8 @@ interface Search {
   unitsPerCp?(): number;
   /** one field of the Ratchet engine's record of its last timed search */
   timeTrace?(field: number): number;
+  /** one field of the Ratchet engine's end-of-search root/EMA telemetry record */
+  searchTrace?(field: number): number;
   /** the Ratchet engine's table fill by this search, in permille */
   hashfull?(): number;
   /** the Ratchet engine's incremental-eval mismatches, walking the tree to a depth */
@@ -137,6 +146,8 @@ interface Clocked {
   goClock(timeMs: number, incMs: number, movesToGo: number, moveTimeMs: number, depth: number): number;
   /** the node limit of the next goClock, which clears it */
   setNodeLimit?(nodes: number): void;
+  /** toggles SoftNodes: when non-zero, `go nodes` stops between completed iterations */
+  setSoftNodes?(on: number): void;
 }
 
 /** Called by the search to check for input; non-zero means input is waiting, so the search stops. */
@@ -154,6 +165,21 @@ export interface TimeTrace {
   score: number;
   node: number;
   veto: number;
+  bestShare: number | null;
+  cap: "none" | "one" | "share" | "hard";
+}
+
+/** End-of-search zero-hot-path telemetry read from engines/ratchet/search.ts searchTrace. */
+export interface SearchTrace {
+  staticEval: number | null;
+  corr: number | null;
+  quietMean: number;
+  quietScale: number;
+  capMean: number;
+  capScale: number;
+  aspLo: number;
+  aspHi: number;
+  top2Share: number;
 }
 
 /** Called after each iteration whose line is kept, finished or cut, with its score and nodes so far; a report only. */
@@ -257,6 +283,15 @@ export class Engine {
 
   /** instantiates a WASM build from its bytes; `name` labels its aborts */
   static async fromBytes(bytes: BufferSource, name: string): Promise<Engine> {
+    return Engine.instantiate(bytes, name);
+  }
+
+  /** instantiates a precompiled WASM module; `name` labels its aborts */
+  static async fromModule(module: WebAssembly.Module, name: string): Promise<Engine> {
+    return Engine.instantiate(module, name);
+  }
+
+  private static async instantiate(source: BufferSource | WebAssembly.Module, name: string): Promise<Engine> {
     const state: { engine?: Engine; memory?: WebAssembly.Memory } = {};
     // an AssemblyScript string: UTF-16 at `ptr`, its byte length in the word before it
     const text = (ptr: number) => {
@@ -264,7 +299,7 @@ export class Engine {
       const byteLen = new DataView(state.memory.buffer).getUint32(ptr - 4, true);
       return String.fromCharCode(...new Uint16Array(state.memory.buffer, ptr, byteLen >>> 1));
     };
-    const { instance } = await WebAssembly.instantiate(bytes, {
+    const imports: WebAssembly.Imports = {
       env: {
         abort(msg: number, _file: number, line: number, col: number) {
           const why = text(msg);
@@ -274,7 +309,11 @@ export class Engine {
         onIteration: (depth: number, score: number, nodes: number) => state.engine!.onIteration(depth, score, nodes),
         clock: (nodes: number) => state.engine!.clock(nodes),
       },
-    });
+    };
+    const instance =
+      source instanceof WebAssembly.Module
+        ? await WebAssembly.instantiate(source, imports)
+        : (await WebAssembly.instantiate(source, imports)).instance;
     state.memory = instance.exports.memory as WebAssembly.Memory | undefined;
     state.engine = new Engine(
       instance.exports as unknown as Exports & Partial<Search> & Partial<Clocked>,
@@ -365,9 +404,47 @@ export class Engine {
     this.wasm.setNodeLimit(nodes);
   }
 
+  /** whether the build supports UCI SoftNodes */
+  get softNodeCapable(): boolean {
+    return this.wasm.setSoftNodes !== undefined;
+  }
+
+  /** toggles SoftNodes: when true, `go nodes` stops between completed iterations with a hard safety cap */
+  setSoftNodes(on: boolean): void {
+    if (!this.wasm.setSoftNodes) throw new Error("this build takes no soft node option");
+    this.wasm.setSoftNodes(on ? 1 : 0);
+  }
+
   /** sizes the transposition table in megabytes */
   setHash(mb: number): void {
     this.search.setHash(mb);
+  }
+
+  /** sets the number of principal variations to search and report (UCI MultiPV, 1..256) */
+  setMultiPv(n: number): void {
+    this.search.setMultiPv?.(n);
+  }
+
+  /** restricts the next search to `moves` (UCI move strings); empty list rejects all moves when active */
+  setSearchMoves(moves: string[]): void {
+    const s = this.search;
+    if (!s.beginSearchMoves || !s.addSearchMove) return;
+    s.beginSearchMoves();
+    const legal = this.legalMoves();
+    for (const uci of moves) {
+      const m = legal.find((x) => moveToUci(x) === uci);
+      if (m !== undefined) s.addSearchMove(m);
+    }
+  }
+
+  /** clears any active `searchmoves` filter */
+  clearSearchMoves(): void {
+    this.search.clearSearchMoves?.();
+  }
+
+  /** 1-based MultiPV line index currently exposed by pv() */
+  pvLine(): number {
+    return this.search.pvLine?.() ?? 1;
   }
 
   /** empties every table a search fills */
@@ -401,7 +478,42 @@ export class Engine {
     if (!s.timeTrace) return undefined;
     const t = (f: number) => s.timeTrace!(f);
     const rule = (["none", "soft", "hard-between", "hard-inside", "host", "nodes"] as const)[t(0)] ?? "none";
-    return { rule, elapsed: t(1), soft: t(2), hard: t(3), score: t(4), node: t(5), veto: t(6) };
+    const bs = t(7);
+    const cap = (["none", "one", "share", "hard"] as const)[t(8)] ?? "none";
+    return {
+      rule,
+      elapsed: t(1),
+      soft: t(2),
+      hard: t(3),
+      score: t(4),
+      node: t(5),
+      veto: t(6),
+      bestShare: bs < 0 ? null : bs,
+      cap,
+    };
+  }
+
+  /**
+   * End-of-search root/EMA telemetry from engines/ratchet/search.ts searchTrace, or undefined for a build
+   * without it. Never alters search behavior and is read only when UCI SearchRecord is enabled.
+   */
+  searchTrace(): SearchTrace | undefined {
+    const s = this.search;
+    if (!s.searchTrace) return undefined;
+    const t = (f: number) => s.searchTrace!(f);
+    const se = t(0);
+    const co = t(1);
+    return {
+      staticEval: se <= -32767 ? null : se,
+      corr: co <= -32767 ? null : co,
+      quietMean: t(2),
+      quietScale: t(3),
+      capMean: t(4),
+      capScale: t(5),
+      aspLo: t(6),
+      aspHi: t(7),
+      top2Share: t(8),
+    };
   }
 
   /** the table's fill by the current search, in permille, or undefined for a build that does not report it */
@@ -418,6 +530,15 @@ export class Engine {
     return this.search.evaluate();
   }
 
+  /** formatted HCE breakdown (`detail` or `json`, static or quiet leaf); undefined for builds without explain */
+  explain(opts?: { json?: boolean; quiet?: boolean }): string {
+    const s = this.search;
+    if (!s.explain || !s.explainPtr || !this.memory) throw new Error("this build has no explain");
+    const mode = (opts?.json ? 1 : 0) | (opts?.quiet ? 2 : 0);
+    const len = s.explain(mode);
+    return new TextDecoder().decode(new Uint8Array(this.memory.buffer, s.explainPtr() >>> 0, len));
+  }
+
   /** the static eval in the engine's own unit; the Ratchet engine only */
   evaluateUnits(): number {
     if (!this.search.evaluateUnits) throw new Error("this build has no eval in its own unit");
@@ -428,6 +549,11 @@ export class Engine {
   evaluateCp(): number {
     const w = this.search;
     return w.evaluateUnits && w.unitsPerCp ? w.evaluateUnits() / w.unitsPerCp() : w.evaluate();
+  }
+
+  /** the engine's internal eval units per centipawn (1 for 1-cp engines, 4 for quarter-cp engines) */
+  unitsPerCp(): number {
+    return this.search.unitsPerCp?.() ?? 1;
   }
 
   /** incremental-eval mismatches found walking the current position's tree to `depth`; the Ratchet engine only */

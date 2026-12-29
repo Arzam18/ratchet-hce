@@ -9,8 +9,12 @@
  */
 import { UciEngine, uciMain } from "../../core/uci";
 import {
+  addSearchMove,
+  beginSearchMoves,
   clear,
   evaluate,
+  explain,
+  explainPtr,
   go,
   goClock,
   hashfull,
@@ -21,10 +25,13 @@ import {
   playMove,
   put,
   pvLength,
+  pvLine,
   pvMove,
   rootMove,
   setHash,
+  setMultiPv,
   setNodeLimit,
+  setSoftNodes,
   setState,
   timeTrace,
   version,
@@ -48,12 +55,19 @@ e.rootMove = rootMove;
 e.go = go;
 e.goClock = goClock;
 e.setNodeLimit = setNodeLimit;
+e.setSoftNodes = setSoftNodes;
 e.setHash = setHash;
+e.setMultiPv = setMultiPv;
+e.beginSearchMoves = beginSearchMoves;
+e.addSearchMove = addSearchMove;
 e.newGame = newGame;
 e.pvLength = pvLength;
 e.pvMove = pvMove;
+e.pvLine = pvLine;
 e.nodes = nodesSearched;
 e.hashfull = hashfull;
 e.evaluate = evaluate;
+e.explain = explain;
+e.explainPtr = explainPtr;
 e.timeTrace = timeTrace;
 uciMain(e);

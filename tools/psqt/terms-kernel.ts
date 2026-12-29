@@ -1,8 +1,9 @@
 /**
  * Exact linear eval-term feature extractor and fused forward/backward trainer kernel for tools/psqt/terms-fit.ts,
- * in AssemblyScript. Reads 32-byte Viriformat .pos records and 8-byte .meta records directly inside WASM memory,
- * extracts all 375 linear eval terms of engines/ratchet/{pawns,pieces}.ts (and optionally kb32-oppq PSQT +
- * pawnpair-kmir features), and runs squared-error sigmoid gradient accumulation in L1-resident scratch buffers.
+ * in AssemblyScript. Reads 32-byte Viriformat .pos records, 8-byte .meta records, and optional 2-byte .eg raw
+ * endgame scores inside WASM memory, extracts all linear eval terms of engines/ratchet/{pawns,pieces}.ts (and
+ * optionally kb32-oppq PSQT + pawnpair-kmir + pnp-pmir + kp-filemask-full EG), evaluates live complexity()
+ * and per-phase scoreK, and runs squared-error sigmoid gradient accumulation in L1-resident scratch buffers.
  *
  * `sh tools/build.sh terms-kernel` compiles this into build/terms-kernel.wasm; no engine build includes it.
  */
@@ -13,13 +14,11 @@ import {
   F_BEHIND_BISHOP,
   F_BEHIND_KNIGHT,
   F_BISHOP_BAD_PAWNS,
-  F_BISHOP_KING_RING,
   F_BISHOP_LONG,
   F_BISHOP_PAIR,
   F_BISHOP_PAWNS,
   F_BISHOP_RAMMED,
   F_BISHOP_XRAY_PAWNS,
-  F_FAR_KNIGHT,
   F_FLANK_ATTACK,
   F_MOB_BISHOP,
   F_MOB_KNIGHT,
@@ -28,13 +27,22 @@ import {
   F_OUTPOST_BISHOP,
   F_OUTPOST_KNIGHT,
   F_PASSED_ADVANCE,
-  F_PASSED_DEFENDED_STOP,
+  F_PASSED_AHEAD_ENEMY,
+  F_PASSED_DEFENDED_STOP_ATT,
+  F_PASSED_DEFENDED_STOP_SAFE,
+  F_PASSED_ENEMY_KING_AHEAD,
   F_PASSED_ENEMY_ROOK_BEHIND,
+  F_PASSED_MULTI_CONN,
+  F_PASSED_MULTI_SPLIT,
   F_PASSED_OUR_KING,
+  F_PASSED_OUR_KING_AHEAD,
+  F_PASSED_OUR_KING_PROMO,
+  F_PASSED_OWN_BLOCKED,
   F_PASSED_ROOK_BEHIND,
   F_PASSED_SAFE_PATH,
   F_PASSED_SQUARE,
   F_PASSED_THEIR_KING,
+  F_PASSED_THEIR_KING_PROMO,
   F_PAWN_BACKWARD,
   F_PAWN_BACKWARD_OPEN,
   F_PAWN_BLOCKED_5,
@@ -47,11 +55,11 @@ import {
   F_PAWN_ISOLATED_OPEN,
   F_PAWN_PASSED,
   F_PAWN_PHALANX,
-  F_ROOK_BURIED,
+  F_PIECE_ENE_PAWN,
+  F_PIECE_OWN_PAWN,
   F_ROOK_FILE,
   F_ROOK_QUEEN_FILE,
   F_SHELTER,
-  F_SPACE,
   F_STORM,
   F_THREAT_MINOR_BY_KING,
   F_THREAT_MINOR_BY_MAJOR,
@@ -65,12 +73,18 @@ import {
   F_THREAT_WEAK_PAWN,
   J_BUCKET,
   J_FLAT_OFF,
+  J_FM_LEAF_OFF,
+  J_FM_PAR_OFF,
   J_KB_OFF,
   J_KING_BASE_OFF,
   J_KING_STATE_OFF,
   J_LEAF_OFF,
+  J_PNP_LEAF_OFF,
+  J_PPREL_LEAF_OFF,
   J_PP_LEAF_OFF,
   J_PP_PAR_OFF,
+  J_SHST9_LEAF_OFF,
+  J_SHST9_PAR_OFF,
   J_STATE_OFF,
   TERM_PAIRS,
   T_MOB_PAR_OFF,
@@ -83,8 +97,10 @@ import {
 const CENTER: u64 = 0x0000001818000000;
 const CENTRAL_FILES: u64 = (FILE_A << 2) | (FILE_A << 3) | (FILE_A << 4) | (FILE_A << 5);
 const LONG_DIAGONALS: u64 = 0x8142241818244281;
+const KINGSIDE: u64 = 0xf0f0f0f0f0f0f0f0;
+const QUEENSIDE: u64 = ~KINGSIDE;
 const PHASE_MAX = 24;
-const EVAL_MAX: f32 = 30000.0;
+const EVAL_MAX: f32 = 15000.0;
 const NO_SCORE = -32768;
 const STRIDE = 640;
 
@@ -93,10 +109,11 @@ const SPAN = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 128));
 const BISHOP_RAYS = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 64));
 const ROOK_RAYS = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 64));
 const LONG_DIAG_CLEAR = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 64));
-const TRAPPED_ROOK_MASK = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 16));
-const KING_AREA = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 128));
 const KING_FLANK = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 16));
 const DIST = changetype<StaticArray<u8>>(memory.data(64 * 64));
+const BITREV8 = changetype<StaticArray<u8>>(memory.data(256));
+const REV3 = changetype<StaticArray<u8>>(memory.data(8));
+const DIFF_PAIR_IDX = changetype<StaticArray<i8>>(memory.data(16));
 
 // ---------------------------------------------------------------- per-position scratch
 
@@ -108,14 +125,16 @@ const wPawns = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * 16));
 const bPawns = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * 16));
 const ppOwn = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * 16));
 const ppEne = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * 16));
+const wPt = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * 16));
+const wSq = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * 16));
+const bPt = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * 16));
+const bSq = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * 16));
 
 const passedOf = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
 const spanOf = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
 const attacked = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
 const attacked2 = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
 const attackedBy = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 16));
-const kingZone = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
-const kingArea = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
 const mobility = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
 const rammed = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
 const behindPawn = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * 2));
@@ -126,26 +145,63 @@ const tPair = changetype<StaticArray<i32>>(memory.data(sizeof<i32>() * MAX_T_ACT
 const tMg = changetype<StaticArray<f32>>(memory.data(sizeof<f32>() * MAX_T_ACTIVE));
 const tEg = changetype<StaticArray<f32>>(memory.data(sizeof<f32>() * MAX_T_ACTIVE));
 
-/** per-position flat emitted (weightIndex, value) list in L1 cache */
-const MAX_FEATS = 2048;
-const fIdx = changetype<StaticArray<u32>>(memory.data(sizeof<u32>() * MAX_FEATS));
-const fVal = changetype<StaticArray<f32>>(memory.data(sizeof<f32>() * MAX_FEATS));
+/** per-position split MG and EG unscaled emitted (weightIndex, value) lists */
+const MAX_FEATS = 4096;
+const mgIdx = changetype<StaticArray<u32>>(memory.data(sizeof<u32>() * MAX_FEATS));
+const mgVal = changetype<StaticArray<f32>>(memory.data(sizeof<f32>() * MAX_FEATS));
+const egIdx = changetype<StaticArray<u32>>(memory.data(sizeof<u32>() * MAX_FEATS));
+const egVal = changetype<StaticArray<f32>>(memory.data(sizeof<f32>() * MAX_FEATS));
 
 let pCount = 0;
 let wKing = 0;
 let bKing = 0;
 let side = 0;
 let tLen = 0;
-let curSpaceMg: i32 = 0;
-let curSpaceEg: i32 = 0;
-let spaceCoef: f32 = 0;
+let nfMg = 0;
+let nfEg = 0;
+
+@inline function pushMg(idx: i32, val: f32): void {
+  const n = nfMg;
+  unchecked((mgIdx[n] = <u32>idx));
+  unchecked((mgVal[n] = val));
+  nfMg = n + 1;
+}
+
+@inline function pushEg(idx: i32, val: f32): void {
+  const n = nfEg;
+  unchecked((egIdx[n] = <u32>idx));
+  unchecked((egVal[n] = val));
+  nfEg = n + 1;
+}
+
+/** exact continuous/piecewise float equivalent of eval.ts `eg + complexity(eg, pawns)` */
+@inline function applyComplexity(x: f32, c: f32): f32 {
+  if (x > 0.0) {
+    const v = x + c;
+    return v > 0.0 ? v : 0.0;
+  }
+  if (x < 0.0) {
+    const v = x - c;
+    return v < 0.0 ? v : 0.0;
+  }
+  return 0.0;
+}
 
 /** compact qstates=2 layout constants (matches tools/psqt/records.ts compactLayout(2)) */
-const Q2_OFF_0 = 0;
-const Q2_OFF_1 = 32 * 544;
 const Q2_STRIDE_0 = 544;
 const Q2_STRIDE_1 = 608;
 const Q2_ENE_OFF = 304;
+
+@inline function kbQ0Buckets(layoutId: i32): i32 {
+  return layoutId == 2 ? 28 : 32;
+}
+
+@inline function kbBucket(layoutId: i32, qs: i32, relKingSq: i32): i32 {
+  const mir = (relKingSq & 7) >= 4 ? relKingSq ^ 7 : relKingSq;
+  const r = mir >> 3;
+  const maxR = qs == 0 ? (layoutId == 2 ? 6 : 7) : layoutId == 1 ? 2 : layoutId == 2 ? 1 : 7;
+  return ((r > maxR ? maxR : r) << 2) | (mir & 3);
+}
 
 export function base(): usize {
   return __heap_base;
@@ -182,34 +238,32 @@ export function init(): void {
       }
     }
     LONG_DIAG_CLEAR[s] = clear;
-    const around = KING_ATT[s] | bit(s);
-    let wa = around | (KING_ATT[s] << 8);
-    let ba = around | (KING_ATT[s] >> 8);
-    if (f == 0) {
-      wa |= wa << 1;
-      ba |= ba << 1;
-    }
-    if (f == 7) {
-      wa |= wa >> 1;
-      ba |= ba >> 1;
-    }
-    KING_AREA[s] = wa;
-    KING_AREA[64 + s] = ba;
     for (let t = 0; t < 64; t++) DIST[(s << 6) | t] = <u8>distance(s, t);
   }
+  for (let x = 0; x < 256; x++) {
+    let r = 0;
+    for (let i = 0; i < 8; i++) if ((x >> i) & 1) r |= 1 << (7 - i);
+    BITREV8[x] = <u8>r;
+  }
+  REV3[0] = 0;
+  REV3[1] = 4;
+  REV3[2] = 2;
+  REV3[3] = 6;
+  REV3[4] = 1;
+  REV3[5] = 5;
+  REV3[6] = 3;
+  REV3[7] = 7;
   for (let f = 0; f < 8; f++) {
     const first = f <= 2 ? 0 : f <= 4 ? 2 : 4;
     const files = (FILE_A | (FILE_A << 1) | (FILE_A << 2) | (FILE_A << 3)) << <u64>first;
     KING_FLANK[f] = files & 0x000000ffffffffff;
     KING_FLANK[8 + f] = files & 0xffffffffff000000;
-    let trappedFiles: u64 = 0;
-    if (f != 4) {
-      for (let rf = 0; rf < 8; rf++) {
-        if (rf != f && f < rf == f > 4) trappedFiles |= FILE_A << <u64>rf;
-      }
+  }
+  let kPair = 0;
+  for (let a = 0; a < 4; a++) {
+    for (let b = 0; b < 4; b++) {
+      DIFF_PAIR_IDX[a * 4 + b] = <i8>(a < b ? kPair++ : -1);
     }
-    TRAPPED_ROOK_MASK[f] = trappedFiles & (RANK_1 | (RANK_1 << 8));
-    TRAPPED_ROOK_MASK[8 + f] = trappedFiles & ((RANK_1 << 48) | (RANK_1 << 56));
   }
 }
 
@@ -345,6 +399,8 @@ function extractPawnsSide(
   }
 
   let passed: u64 = 0;
+  const ourKingBit = bit(ourKing);
+  const theirKingBit = bit(theirKing);
   b = ours;
   while (b) {
     const s = <i32>ctz(b);
@@ -353,9 +409,18 @@ function extractPawnsSide(
       const r = relRank(s, us);
       if (!(unchecked(SPAN[(us << 6) + s]) & theirs)) {
         if (r >= 1 && r <= 6) {
-          pushBoth(F_PAWN_PASSED + (r - 1), sign);
-          pushBoth(F_PASSED_OUR_KING + (r - 1), sign * distance(ourKing, s));
-          pushBoth(F_PASSED_THEIR_KING + (r - 1), sign * distance(theirKing, s));
+          const rw = r - 1;
+          const stopSq = us == 0 ? s + 8 : s - 8;
+          pushBoth(F_PAWN_PASSED + rw, sign);
+          pushBoth(F_PASSED_OUR_KING + rw, sign * min(distance(ourKing, stopSq), 5));
+          pushBoth(F_PASSED_THEIR_KING + rw, sign * min(distance(theirKing, stopSq), 5));
+          if (rw) {
+            const promoSq = us == 0 ? 56 + (s & 7) : s & 7;
+            pushBoth(F_PASSED_OUR_KING_PROMO, sign * distance(ourKing, promoSq) * rw);
+            pushBoth(F_PASSED_THEIR_KING_PROMO, sign * distance(theirKing, promoSq) * rw);
+            if (ourKingBit & path) pushBoth(F_PASSED_OUR_KING_AHEAD, sign * rw);
+            if (theirKingBit & path) pushBoth(F_PASSED_ENEMY_KING_AHEAD, sign * rw);
+          }
         }
         passed |= bit(s);
       } else if (!(path & theirAtt & ~ourAtt) && !(path & theirAtt2 & ~ourAtt2)) {
@@ -363,6 +428,10 @@ function extractPawnsSide(
       }
     }
     b &= b - 1;
+  }
+  if (passed & (passed - 1)) {
+    const pFiles = fileMaskOf(passed);
+    pushBoth(pFiles & (pFiles << 1) ? F_PASSED_MULTI_CONN : F_PASSED_MULTI_SPLIT, sign);
   }
   unchecked((passedOf[us] = passed));
 
@@ -385,12 +454,11 @@ function extractPawnsSide(
   }
 }
 
-@inline function recordAtt(us: i32, type: i32, att: u64): u64 {
+@inline function recordAtt(us: i32, type: i32, att: u64): void {
   const prev = unchecked(attacked[us]);
   unchecked((attacked2[us] |= att & prev));
   unchecked((attacked[us] = prev | att));
   unchecked((attackedBy[(us << 3) | type] |= att));
-  return att & unchecked(kingZone[us ^ 1]);
 }
 
 @inline function outpostCell(us: i32, b: u64): i32 {
@@ -398,14 +466,15 @@ function extractPawnsSide(
   return outside + ((b & unchecked(attackedBy[(us << 3) | PAWN])) != 0 ? 1 : 0);
 }
 
-function extractKnights(us: i32, ownKing: i32, theirKing: i32, outpostMask: u64): void {
+function extractKnights(us: i32, outpostMask: u64, ownP: i32, eneP: i32): void {
   const o = us << 3;
   const sign = us == 0 ? 1 : -1;
   unchecked((attackedBy[o | KNIGHT] = 0));
   let pieces = unchecked(bb[o | KNIGHT]);
   if (!pieces) return;
-  const ownDist = ownKing << 6;
-  const theirDist = theirKing << 6;
+  const cnt = <i32>popcnt(pieces);
+  pushBoth(F_PIECE_OWN_PAWN, sign * cnt * ownP);
+  pushBoth(F_PIECE_ENE_PAWN, sign * cnt * eneP);
   const mob = unchecked(mobility[us]);
   const beh = unchecked(behindPawn[us]);
   do {
@@ -415,15 +484,21 @@ function extractKnights(us: i32, ownKing: i32, theirKing: i32, outpostMask: u64)
     recordAtt(us, KNIGHT, att);
     if (b & outpostMask) pushBoth(F_OUTPOST_KNIGHT + outpostCell(us, b), sign);
     if (b & beh) pushBoth(F_BEHIND_KNIGHT, sign);
-    const far = min(<i32>unchecked(DIST[ownDist | s]), <i32>unchecked(DIST[theirDist | s]));
-    if (far >= 4) pushBoth(F_FAR_KNIGHT + (far - 4), sign);
     const n = <i32>popcnt(att & mob);
     pushBoth(F_MOB_KNIGHT + n, sign);
     pieces &= pieces - 1;
   } while (pieces);
 }
 
-function extractBishops(us: i32, occ: u64, pawns: u64, blockedOwn: u64, outpostMask: u64): void {
+function extractBishops(
+  us: i32,
+  occ: u64,
+  pawns: u64,
+  blockedOwn: u64,
+  outpostMask: u64,
+  ownP: i32,
+  eneP: i32,
+): void {
   const them = us ^ 1;
   const o = us << 3;
   const t = them << 3;
@@ -431,6 +506,9 @@ function extractBishops(us: i32, occ: u64, pawns: u64, blockedOwn: u64, outpostM
   unchecked((attackedBy[o | BISHOP] = 0));
   let pieces = unchecked(bb[o | BISHOP]);
   if (!pieces) return;
+  const cnt = <i32>popcnt(pieces);
+  pushBoth(F_PIECE_OWN_PAWN + 1, sign * cnt * ownP);
+  pushBoth(F_PIECE_ENE_PAWN + 1, sign * cnt * eneP);
   const seen = occ ^ (pieces | unchecked(bb[o | QUEEN]));
   const blockedCentral = <i32>popcnt(blockedOwn & CENTRAL_FILES);
   const ownPawns = unchecked(bb[o | PAWN]);
@@ -438,13 +516,12 @@ function extractBishops(us: i32, occ: u64, pawns: u64, blockedOwn: u64, outpostM
   const ram = unchecked(rammed[us]);
   const beh = unchecked(behindPawn[us]);
   const mob = unchecked(mobility[us]);
-  const tArea = unchecked(kingArea[them]);
   if ((pieces & DARK) != 0 && (pieces & ~DARK) != 0) pushBoth(F_BISHOP_PAIR, sign);
   do {
     const s = <i32>ctz(pieces);
     const b = bit(s);
     const att = bishopAttacks(s, seen);
-    const zone = recordAtt(us, BISHOP, att);
+    recordAtt(us, BISHOP, att);
     const shade = (b & DARK) != 0 ? DARK : ~DARK;
     const ownShade = <i32>popcnt(ownPawns & shade);
     pushBoth(F_BISHOP_PAWNS, sign * ownShade);
@@ -457,31 +534,29 @@ function extractBishops(us: i32, occ: u64, pawns: u64, blockedOwn: u64, outpostM
     if ((b & LONG_DIAGONALS & ~CENTER) != 0 && !(pawns & unchecked(LONG_DIAG_CLEAR[s]))) {
       pushBoth(F_BISHOP_LONG, sign);
     }
-    if (!zone && (rays & tArea) != 0) {
-      if ((att & tArea) != 0 || (bishopAttacks(s, pawns) & tArea) != 0) pushBoth(F_BISHOP_KING_RING, sign);
-    }
     const n = <i32>popcnt(att & mob);
     pushBoth(F_MOB_BISHOP + n, sign);
     pieces &= pieces - 1;
   } while (pieces);
 }
 
-function extractRooks(us: i32, occ: u64, kingSq: i32): void {
+function extractRooks(us: i32, occ: u64, ownP: i32, eneP: i32): void {
   const o = us << 3;
   const t = (us ^ 1) << 3;
   const sign = us == 0 ? 1 : -1;
   unchecked((attackedBy[o | ROOK] = 0));
   let pieces = unchecked(bb[o | ROOK]);
   if (!pieces) return;
+  const cnt = <i32>popcnt(pieces);
+  pushBoth(F_PIECE_OWN_PAWN + 2, sign * cnt * ownP);
+  pushBoth(F_PIECE_ENE_PAWN + 2, sign * cnt * eneP);
+  const eneQueens = unchecked(bb[t | QUEEN]);
   const seen = occ ^ (pieces | unchecked(bb[o | QUEEN]));
-  const trappedMask = unchecked(TRAPPED_ROOK_MASK[o | (kingSq & 7)]);
   const ownPawns = unchecked(bb[o | PAWN]);
   const theirPawns = unchecked(bb[t | PAWN]);
-  const theirQueens = unchecked(bb[t | QUEEN]);
   const mob = unchecked(mobility[us]);
   do {
     const s = <i32>ctz(pieces);
-    const b = bit(s);
     const file = FILE_A << <u64>(s & 7);
     const att = rookAttacks(s, seen);
     recordAtt(us, ROOK, att);
@@ -489,21 +564,22 @@ function extractRooks(us: i32, occ: u64, kingSq: i32): void {
       const open = (file & theirPawns) != 0 ? 0 : 1;
       pushBoth(F_ROOK_FILE + open, sign);
     }
-    if (file & theirQueens) pushBoth(F_ROOK_QUEEN_FILE, sign);
+    if (file & eneQueens) pushBoth(F_ROOK_QUEEN_FILE, sign);
     const n = <i32>popcnt(att & mob);
     pushBoth(F_MOB_ROOK + n, sign);
-    // king file != 4 guarantees castling rights are 0 in standard chess, so ROOK_BURIED always applies
-    if ((b & trappedMask) != 0 && n <= 4) pushBoth(F_ROOK_BURIED, sign);
     pieces &= pieces - 1;
   } while (pieces);
 }
 
-function extractQueens(us: i32, occ: u64): void {
+function extractQueens(us: i32, occ: u64, ownP: i32, eneP: i32): void {
   const o = us << 3;
   const sign = us == 0 ? 1 : -1;
   unchecked((attackedBy[o | QUEEN] = 0));
   let pieces = unchecked(bb[o | QUEEN]);
   if (!pieces) return;
+  const cnt = <i32>popcnt(pieces);
+  pushBoth(F_PIECE_OWN_PAWN + 3, sign * cnt * ownP);
+  pushBoth(F_PIECE_ENE_PAWN + 3, sign * cnt * eneP);
   const mob = unchecked(mobility[us]);
   do {
     const s = <i32>ctz(pieces);
@@ -513,33 +589,6 @@ function extractQueens(us: i32, occ: u64): void {
     pushBoth(F_MOB_QUEEN + n, sign);
     pieces &= pieces - 1;
   } while (pieces);
-}
-
-function extractSpaceSide(us: i32, blockedCap: i32, curSpMgVal: i32, curSpEgVal: i32): void {
-  const them = us ^ 1;
-  const o = us << 3;
-  const t = them << 3;
-  const mask: u64 = us == 0 ? 0x000000003c3c3c00 : 0x003c3c3c00000000;
-  const ownPawns = unchecked(bb[o | PAWN]);
-  const safe = mask & ~(ownPawns | unchecked(attackedBy[t | PAWN]));
-  let behind = ownPawns;
-  behind |= us == 0 ? behind >> 8 : behind << 8;
-  behind |= us == 0 ? behind >> 16 : behind << 16;
-  const bonus = <i32>popcnt(safe) + <i32>popcnt(behind & safe & ~unchecked(attacked[them]));
-  const weight = <i32>popcnt(unchecked(bb[o])) - 3 + blockedCap;
-  if (weight <= 0) return;
-  const factor = bonus * weight * weight;
-  const smg = curSpMgVal >= 0 ? (curSpMgVal * factor) >> 10 : -((-curSpMgVal * factor) >> 10);
-  const seg = curSpEgVal >= 0 ? (curSpEgVal * factor) >> 10 : -((-curSpEgVal * factor) >> 10);
-  if (us == 0) {
-    curSpaceMg += smg;
-    curSpaceEg += seg;
-    spaceCoef += <f32>factor * (1.0 / 1024.0);
-  } else {
-    curSpaceMg -= smg;
-    curSpaceEg -= seg;
-    spaceCoef -= <f32>factor * (1.0 / 1024.0);
-  }
 }
 
 function extractPassers(us: i32, mine: u64, occ: u64, theirKing: i32): void {
@@ -553,6 +602,7 @@ function extractPassers(us: i32, mine: u64, occ: u64, theirKing: i32): void {
   const enemyNoPieces = (enemy ^ unchecked(bb[t | KING]) ^ unchecked(bb[t | PAWN])) == 0;
   const enemyToMove = side == them ? 1 : 0;
   const ownRooks = unchecked(bb[o | ROOK]);
+  const ownMajors = ownRooks | unchecked(bb[o | QUEEN]);
   const enemyMajors = unchecked(bb[t | ROOK]) | unchecked(bb[t | QUEEN]);
   let b = mine;
   do {
@@ -560,13 +610,30 @@ function extractPassers(us: i32, mine: u64, occ: u64, theirKing: i32): void {
     const here = bit(s);
     const stop = up(here, us);
     const r = relRank(s, us);
-    const cell = (((stop & occ) != 0 ? 0 : 2) + ((stop & theirAtt) != 0 ? 0 : 1)) * 8 + r;
+    const rw = r - 1;
+    const ahead = unchecked(FORWARD[(us << 6) + s]);
+    const behindFile = unchecked(FORWARD[(them << 6) + s]);
+    const behindOcc = behindFile & occ;
+    let clearOwnMaj = false;
+    let clearEneMaj = false;
+    if (behindOcc) {
+      const nearBit = bit(us == 0 ? 63 - <i32>clz(behindOcc) : <i32>ctz(behindOcc));
+      clearOwnMaj = (nearBit & ownMajors) != 0;
+      clearEneMaj = (nearBit & enemyMajors) != 0;
+    }
+    const stopTheirAtt = (stop & theirAtt) != 0 || clearEneMaj;
+    const cell = (((stop & occ) != 0 ? 0 : 2) + (stopTheirAtt ? 0 : 1)) * 8 + r;
     // row 0 (blocked and unsafe) is fixed at 0 in params.ts
     if (cell >= 8 && r >= 1 && r <= 6) pushBoth(F_PASSED_ADVANCE + cell, sign);
-    if (stop & ourAtt) pushBoth(F_PASSED_DEFENDED_STOP, sign);
-    const ahead = unchecked(FORWARD[(us << 6) + s]);
-    if (!((ahead | here) & (enemy | theirAtt))) pushBoth(F_PASSED_SAFE_PATH, sign);
-    const behindFile = unchecked(FORWARD[(them << 6) + s]);
+    if (rw) {
+      if (stop & occ) {
+        if (stop & unchecked(bb[o])) pushBoth(F_PASSED_OWN_BLOCKED, sign * rw);
+      } else if ((stop & ourAtt) != 0 || clearOwnMaj) {
+        pushBoth(stopTheirAtt ? F_PASSED_DEFENDED_STOP_ATT : F_PASSED_DEFENDED_STOP_SAFE, sign * rw);
+      }
+      if ((ahead ^ stop) & enemy) pushBoth(F_PASSED_AHEAD_ENEMY, sign * rw);
+      if (!clearEneMaj && !((ahead | here) & (enemy | theirAtt))) pushBoth(F_PASSED_SAFE_PATH, sign * rw);
+    }
     if (behindFile & ownRooks) pushBoth(F_PASSED_ROOK_BEHIND, sign);
     if (behindFile & enemyMajors) pushBoth(F_PASSED_ENEMY_ROOK_BEHIND, sign);
     if (enemyNoPieces) {
@@ -630,12 +697,9 @@ function extractFlank(us: i32, kingSq: i32): void {
   pushBoth(F_FLANK_ATTACK, us == 0 ? -cnt : cnt);
 }
 
-/** extracts all 375 linear eval terms for the already-unpacked board */
-function extractTerms(curSpMgVal: i32, curSpEgVal: i32): void {
+/** extracts all linear eval terms for the already-unpacked board */
+function extractTerms(): void {
   tLen = 0;
-  curSpaceMg = 0;
-  curSpaceEg = 0;
-  spaceCoef = 0.0;
 
   const wp = unchecked(bb[PAWN]);
   const bp = unchecked(bb[8 | PAWN]);
@@ -674,35 +738,19 @@ function extractTerms(curSpMgVal: i32, curSpEgVal: i32): void {
   unchecked((behindPawn[0] = pawns >> 8));
   unchecked((behindPawn[1] = pawns << 8));
 
-  const wArea = unchecked(KING_AREA[wKing]);
-  const bArea = unchecked(KING_AREA[64 + bKing]);
-  unchecked((kingArea[0] = wArea));
-  unchecked((kingArea[1] = bArea));
-  unchecked((kingZone[0] = wArea & ~wpAtt2));
-  unchecked((kingZone[1] = bArea & ~bpAtt2));
-
+  const wPawns = <i32>popcnt(wp) - 4;
+  const bPawns = <i32>popcnt(bp) - 4;
   const wOutpost = ((<u64>0xffffff) << 24) & ~unchecked(spanOf[1]);
   const bOutpost = ((<u64>0xffffff) << 16) & ~unchecked(spanOf[0]);
 
-  extractKnights(0, wKing, bKing, wOutpost);
-  extractKnights(1, bKing, wKing, bOutpost);
-  extractBishops(0, occ, pawns, wBlocked, wOutpost);
-  extractBishops(1, occ, pawns, bBlocked, bOutpost);
-  extractRooks(0, occ, wKing);
-  extractRooks(1, occ, bKing);
-  extractQueens(0, occ);
-  extractQueens(1, occ);
-
-  let phase =
-    <i32>popcnt(unchecked(bb[KNIGHT]) | unchecked(bb[BISHOP]) | unchecked(bb[8 | KNIGHT]) | unchecked(bb[8 | BISHOP])) +
-    2 * <i32>popcnt(unchecked(bb[ROOK]) | unchecked(bb[8 | ROOK])) +
-    4 * <i32>popcnt(unchecked(bb[QUEEN]) | unchecked(bb[8 | QUEEN]));
-  if (phase > PHASE_MAX) phase = PHASE_MAX;
-  if (phase >= 18) {
-    const blockedCap = min(<i32>popcnt((wp << 8) & (bp | bpAtt2)) + <i32>popcnt((bp >> 8) & (wp | wpAtt2)), 9);
-    extractSpaceSide(0, blockedCap, curSpMgVal, curSpEgVal);
-    extractSpaceSide(1, blockedCap, curSpMgVal, curSpEgVal);
-  }
+  extractKnights(0, wOutpost, wPawns, bPawns);
+  extractKnights(1, bOutpost, bPawns, wPawns);
+  extractBishops(0, occ, pawns, wBlocked, wOutpost, wPawns, bPawns);
+  extractBishops(1, occ, pawns, bBlocked, bOutpost, bPawns, wPawns);
+  extractRooks(0, occ, wPawns, bPawns);
+  extractRooks(1, occ, bPawns, wPawns);
+  extractQueens(0, occ, wPawns, bPawns);
+  extractQueens(1, occ, bPawns, wPawns);
 
   const wPass = unchecked(passedOf[0]);
   if (wPass) extractPassers(0, wPass, occ, bKing);
@@ -725,11 +773,9 @@ export function extractFeatures(
   memory.fill(outMgPtr, 0, <usize>TERM_PAIRS << 2);
   memory.fill(outEgPtr, 0, <usize>TERM_PAIRS << 2);
   unpackRecord(recPtr);
-  const curSpMg = <i32>Mathf.round(load<f32>(curTermsPtr + (<usize>(F_SPACE * 2) << 2)));
-  const curSpEg = <i32>Mathf.round(load<f32>(curTermsPtr + (<usize>(F_SPACE * 2 + 1) << 2)));
-  extractTerms(curSpMg, curSpEg);
-  let curMg: f32 = <f32>curSpaceMg;
-  let curEg: f32 = <f32>curSpaceEg;
+  extractTerms();
+  let curMg: f32 = 0.0;
+  let curEg: f32 = 0.0;
   for (let i = 0; i < tLen; i++) {
     const p = unchecked(tPair[i]);
     const fm = unchecked(tMg[i]);
@@ -741,8 +787,6 @@ export function extractFeatures(
     curMg += fm * load<f32>(curTermsPtr + (<usize>(p * 2) << 2));
     curEg += fe * load<f32>(curTermsPtr + (<usize>(p * 2 + 1) << 2));
   }
-  store<f32>(outMgPtr + (<usize>F_SPACE << 2), spaceCoef);
-  store<f32>(outEgPtr + (<usize>F_SPACE << 2), spaceCoef);
   store<f32>(outCurPtr, curMg);
   store<f32>(outCurPtr + 4, curEg);
 }
@@ -764,12 +808,15 @@ export function extractFeatures(
   return baseOff + 48 + (type - 1) * 64 + sq;
 }
 
-@inline function emitTermFeatures(mg: f32, eg: f32, touchPtr: usize, curTermsPtr: usize, curOut: usize): i32 {
-  let nf = 0;
-  let curMg: f32 = <f32>curSpaceMg;
-  let curEg: f32 = <f32>curSpaceEg;
-  const hasMg = mg != 0.0;
-  const hasEg = eg != 0.0;
+@inline function emitTermFeatures(
+  hasMg: bool,
+  hasEg: bool,
+  touchPtr: usize,
+  curTermsPtr: usize,
+  curOut: usize,
+): void {
+  let curMg: f32 = 0.0;
+  let curEg: f32 = 0.0;
   for (let i = 0; i < tLen; i++) {
     const p = unchecked(tPair[i]);
     const fm = unchecked(tMg[i]);
@@ -778,8 +825,8 @@ export function extractFeatures(
       const tp = touchPtr + (<usize>p << 2);
       store<u32>(tp, load<u32>(tp) + 1);
     }
-    if (fm != 0.0) curMg += fm * load<f32>(curTermsPtr + (<usize>(p * 2) << 2));
-    if (fe != 0.0) curEg += fe * load<f32>(curTermsPtr + (<usize>(p * 2 + 1) << 2));
+    if (hasMg && fm != 0.0) curMg += fm * load<f32>(curTermsPtr + (<usize>(p * 2) << 2));
+    if (hasEg && fe != 0.0) curEg += fe * load<f32>(curTermsPtr + (<usize>(p * 2 + 1) << 2));
 
     let parBase = -1;
     if (p >= F_SHELTER && p < F_SHELTER + 128) {
@@ -794,48 +841,245 @@ export function extractFeatures(
     }
 
     if (hasMg && fm != 0.0) {
-      const v = fm * mg;
-      unchecked((fIdx[nf] = <u32>(p * 2)));
-      unchecked((fVal[nf++] = v));
-      if (parBase >= 0) {
-        unchecked((fIdx[nf] = <u32>parBase));
-        unchecked((fVal[nf++] = v));
-      }
+      pushMg(p * 2, fm);
+      if (parBase >= 0) pushMg(parBase, fm);
     }
     if (hasEg && fe != 0.0) {
-      const v = fe * eg;
-      unchecked((fIdx[nf] = <u32>(p * 2 + 1)));
-      unchecked((fVal[nf++] = v));
-      if (parBase >= 0) {
-        unchecked((fIdx[nf] = <u32>(parBase + 1)));
-        unchecked((fVal[nf++] = v));
-      }
-    }
-  }
-  if (spaceCoef != 0.0) {
-    if (touchPtr != 0) {
-      const tp = touchPtr + (<usize>F_SPACE << 2);
-      store<u32>(tp, load<u32>(tp) + 1);
-    }
-    if (hasMg) {
-      unchecked((fIdx[nf] = <u32>(F_SPACE * 2)));
-      unchecked((fVal[nf++] = spaceCoef * mg));
-    }
-    if (hasEg) {
-      unchecked((fIdx[nf] = <u32>(F_SPACE * 2 + 1)));
-      unchecked((fVal[nf++] = spaceCoef * eg));
+      pushEg(p * 2 + 1, fe);
+      if (parBase >= 0) pushEg(parBase + 1, fe);
     }
   }
   store<f32>(curOut, curMg);
   store<f32>(curOut + 4, curEg);
-  return nf;
 }
 
-/** appends kb32-oppq PSQT + pawnpair-kmir features and adds present PSQT + PP sums into curOut[0..1] */
+@inline function fileMaskOf(pawns: u64): i32 {
+  let files = pawns | (pawns >> 8);
+  files |= files >> 16;
+  return <i32>((files | (files >> 32)) & 0xff);
+}
+
+/** appends endgame kp-filemask-full (king-file-shared parent + king-file leaf) features and adds present EG sum */
+function emitKpFmEg(hasEg: bool, curFmEgPtr: usize, parOff: i32, leafOff: i32, curOut: usize): void {
+  if (!hasEg) return;
+  const wFilesRaw = unchecked(bb[PAWN]) ? fileMaskOf(unchecked(bb[PAWN])) : 0;
+  const bFilesRaw = unchecked(bb[8 | PAWN]) ? fileMaskOf(unchecked(bb[8 | PAWN])) : 0;
+  let sumEg: f32 = 0.0;
+  for (let us = 0; us < 2; us++) {
+    const sign: f32 = us == 0 ? 1.0 : -1.0;
+    const ourKing = us == 0 ? wKing : bKing;
+    const kFlip = (ourKing & 7) >= 4 ? 7 : 0;
+    const kf = (ourKing ^ kFlip) & 7;
+    const oRaw = us == 0 ? wFilesRaw : bFilesRaw;
+    const eRaw = us == 0 ? bFilesRaw : wFilesRaw;
+    const oM = kFlip != 0 ? <i32>unchecked(BITREV8[oRaw]) : oRaw;
+    const eM = kFlip != 0 ? <i32>unchecked(BITREV8[eRaw]) : eRaw;
+    const openM = ~(oM | eM) & 0xff;
+    const semiM = ~oM & eM & 0xff;
+    const i0 = (kf << 8) | oM;
+    const i1 = ((4 | kf) << 8) | eM;
+    const i2 = ((8 | kf) << 8) | openM;
+    const i3 = ((12 | kf) << 8) | semiM;
+    const fmEg =
+      <i32>load<i16>(curFmEgPtr + (<usize>i0 << 1)) +
+      <i32>load<i16>(curFmEgPtr + (<usize>i1 << 1)) +
+      <i32>load<i16>(curFmEgPtr + (<usize>i2 << 1)) +
+      <i32>load<i16>(curFmEgPtr + (<usize>i3 << 1));
+    if (us == 0) sumEg += <f32>fmEg;
+    else sumEg -= <f32>fmEg;
+    pushEg(parOff + oM, sign);
+    pushEg(parOff + 256 + eM, sign);
+    pushEg(parOff + 512 + openM, sign);
+    pushEg(parOff + 768 + semiM, sign);
+    pushEg(leafOff + i0, sign);
+    pushEg(leafOff + i1, sign);
+    pushEg(leafOff + i2, sign);
+    pushEg(leafOff + i3, sign);
+  }
+  store<f32>(curOut + 4, load<f32>(curOut + 4) + sumEg);
+}
+
+/** appends compact PP_REL v2 (1,632 entries: OO_SAME, OO_DIFF, net antisymmetric OE_DIFF) features and cur sum */
+function emitPpRel(
+  hasMg: bool,
+  hasEg: bool,
+  ooOnly: bool,
+  curPpRelMgPtr: usize,
+  curPpRelEgPtr: usize,
+  curOut: usize,
+): void {
+  let nW = 0;
+  let nB = 0;
+  for (let j = 0; j < pCount; j++) {
+    const type = unchecked(pType[j]);
+    if (type < 1 || type > 4) continue;
+    if (unchecked(pColor[j]) == 0) {
+      unchecked((wPt[nW] = type - 1));
+      unchecked((wSq[nW++] = unchecked(pSq[j])));
+    } else {
+      unchecked((bPt[nB] = type - 1));
+      unchecked((bSq[nB++] = unchecked(pSq[j])));
+    }
+  }
+  if (nW + nB < 2) return;
+  let sumMg: i32 = 0;
+  let sumEg: i32 = 0;
+
+  for (let us = 0; us < 2; us++) {
+    const nO = us == 0 ? nW : nB;
+    if (nO < 2) continue;
+    const sgI = us == 0 ? 1 : -1;
+    const sgF: f32 = us == 0 ? 1.0 : -1.0;
+    const vflip = us == 0 ? 0 : 56;
+    for (let i = 0; i < nO; i++) {
+      const ti = us == 0 ? unchecked(wPt[i]) : unchecked(bPt[i]);
+      const si = (us == 0 ? unchecked(wSq[i]) : unchecked(bSq[i])) ^ vflip;
+      const ri = si >> 3;
+      const fi = si & 7;
+      for (let j = i + 1; j < nO; j++) {
+        const tj = us == 0 ? unchecked(wPt[j]) : unchecked(bPt[j]);
+        if (ti == tj && ti == 3) continue;
+        const sj = (us == 0 ? unchecked(wSq[j]) : unchecked(bSq[j])) ^ vflip;
+        let slot: i32;
+        if (ti == tj) {
+          slot = ti * 64 + abs((sj >> 3) - ri) * 8 + abs((sj & 7) - fi);
+        } else {
+          const a = ti < tj ? ti : tj;
+          const b = ti < tj ? tj : ti;
+          const sa = ti < tj ? si : sj;
+          const sb = ti < tj ? sj : si;
+          slot =
+            192 +
+            (<i32>unchecked(DIFF_PAIR_IDX[a * 4 + b])) * 120 +
+            ((sb >> 3) - (sa >> 3) + 7) * 8 +
+            abs((sb & 7) - (sa & 7));
+        }
+        const lBase = J_PPREL_LEAF_OFF + slot * 2;
+        if (hasMg) {
+          sumMg += sgI * <i32>load<i16>(curPpRelMgPtr + (<usize>slot << 1));
+          pushMg(lBase, sgF);
+        }
+        if (hasEg) {
+          sumEg += sgI * <i32>load<i16>(curPpRelEgPtr + (<usize>slot << 1));
+          pushEg(lBase + 1, sgF);
+        }
+      }
+    }
+  }
+
+  if (!ooOnly && nW > 0 && nB > 0) {
+    for (let i = 0; i < nW; i++) {
+      const tW = unchecked(wPt[i]);
+      const sW = unchecked(wSq[i]);
+      const rW = sW >> 3;
+      const fW = sW & 7;
+      for (let j = 0; j < nB; j++) {
+        const tB = unchecked(bPt[j]);
+        if (tW == tB) continue;
+        const sB = unchecked(bSq[j]);
+        const dr = (sB >> 3) - rW + 7;
+        const df = abs((sB & 7) - fW);
+        const a = tW < tB ? tW : tB;
+        const b = tW < tB ? tB : tW;
+        const slot = 912 + (<i32>unchecked(DIFF_PAIR_IDX[a * 4 + b])) * 120 + dr * 8 + df;
+        const sgI = tW < tB ? 1 : -1;
+        const sgF: f32 = tW < tB ? 1.0 : -1.0;
+        const lBase = J_PPREL_LEAF_OFF + slot * 2;
+        if (hasMg) {
+          sumMg += sgI * <i32>load<i16>(curPpRelMgPtr + (<usize>slot << 1));
+          pushMg(lBase, sgF);
+        }
+        if (hasEg) {
+          sumEg += sgI * <i32>load<i16>(curPpRelEgPtr + (<usize>slot << 1));
+          pushEg(lBase + 1, sgF);
+        }
+      }
+    }
+  }
+
+  store<f32>(curOut, load<f32>(curOut) + <f32>sumMg);
+  store<f32>(curOut + 4, load<f32>(curOut + 4) + <f32>sumEg);
+}
+
+/** appends 3x3 king-pawn shield + storm bitmask (shared parent + flank-bucket leaf) features and cur sum */
+function emitShSt9(
+  hasMg: bool,
+  hasEg: bool,
+  curShMgPtr: usize,
+  curShEgPtr: usize,
+  curStMgPtr: usize,
+  curStEgPtr: usize,
+  curOut: usize,
+): void {
+  const wp = unchecked(bb[PAWN]);
+  const bp = unchecked(bb[8 | PAWN]);
+  let sumMg: i32 = 0;
+  let sumEg: i32 = 0;
+  for (let us = 0; us < 2; us++) {
+    const ourKing = us == 0 ? wKing : bKing;
+    const relK = us == 0 ? ourKing : ourKing ^ 56;
+    if (relK >> 3 > 2) continue;
+    const kFlip = (relK & 7) >= 4 ? 7 : 0;
+    const kf = (relK ^ kFlip) & 7;
+    const f0 = kf == 0 ? 0 : kf - 1;
+    const flankOff = kf <= 1 ? 0 : 512;
+    const rawStart = kFlip == 0 ? f0 : 5 - f0;
+    const step = us == 0 ? 8 : -8;
+    const rowBase = (ourKing >> 3) * 8 + rawStart;
+    const ours = us == 0 ? wp : bp;
+    const theirs = us == 0 ? bp : wp;
+    let s0 = <i32>((ours >> <u64>(rowBase + step)) & 7);
+    let s1 = <i32>((ours >> <u64>(rowBase + step * 2)) & 7);
+    let s2 = <i32>((ours >> <u64>(rowBase + step * 3)) & 7);
+    let t0 = <i32>((theirs >> <u64>(rowBase + step * 2)) & 7);
+    let t1 = <i32>((theirs >> <u64>(rowBase + step * 3)) & 7);
+    let t2 = <i32>((theirs >> <u64>(rowBase + step * 4)) & 7);
+    if (kFlip != 0) {
+      s0 = <i32>unchecked(REV3[s0]);
+      s1 = <i32>unchecked(REV3[s1]);
+      s2 = <i32>unchecked(REV3[s2]);
+      t0 = <i32>unchecked(REV3[t0]);
+      t1 = <i32>unchecked(REV3[t1]);
+      t2 = <i32>unchecked(REV3[t2]);
+    }
+    const shMask = (s2 << 6) | (s1 << 3) | s0;
+    const stMask = (t2 << 6) | (t1 << 3) | t0;
+    const shIdx = flankOff | shMask;
+    const stIdx = flankOff | stMask;
+    const sgI = us == 0 ? 1 : -1;
+    const sgF: f32 = us == 0 ? 1.0 : -1.0;
+    if (hasMg) {
+      sumMg +=
+        sgI *
+        (<i32>load<i16>(curShMgPtr + (<usize>shIdx << 1)) + <i32>load<i16>(curStMgPtr + (<usize>stIdx << 1)));
+      pushMg(J_SHST9_PAR_OFF + shMask * 2, sgF);
+      pushMg(J_SHST9_LEAF_OFF + shIdx * 2, sgF);
+      pushMg(J_SHST9_PAR_OFF + 1024 + stMask * 2, sgF);
+      pushMg(J_SHST9_LEAF_OFF + 2048 + stIdx * 2, sgF);
+    }
+    if (hasEg) {
+      sumEg +=
+        sgI *
+        (<i32>load<i16>(curShEgPtr + (<usize>shIdx << 1)) + <i32>load<i16>(curStEgPtr + (<usize>stIdx << 1)));
+      pushEg(J_SHST9_PAR_OFF + shMask * 2 + 1, sgF);
+      pushEg(J_SHST9_LEAF_OFF + shIdx * 2 + 1, sgF);
+      pushEg(J_SHST9_PAR_OFF + 1024 + stMask * 2 + 1, sgF);
+      pushEg(J_SHST9_LEAF_OFF + 2048 + stIdx * 2 + 1, sgF);
+    }
+  }
+  store<f32>(curOut, load<f32>(curOut) + <f32>sumMg);
+  store<f32>(curOut + 4, load<f32>(curOut + 4) + <f32>sumEg);
+}
+
+/** appends kb32-oppq PSQT + pawnpair-kmir + pnp-pmir + kp-filemask-full EG + optional PP_REL v2 + ShSt9 features */
 function emitJointTables(
-  nf: i32,
-  mg: f32,
-  eg: f32,
+  hasMg: bool,
+  hasEg: bool,
+  jointPpRel: bool,
+  ppRelOoOnly: bool,
+  jointShSt9: bool,
+  curKbLayoutId: i32,
+  fitKbLayoutId: i32,
   curPsqMgPtr: usize,
   curPsqEgPtr: usize,
   curKingMgPtr: usize,
@@ -844,31 +1088,39 @@ function emitJointTables(
   curPpOoEgPtr: usize,
   curPpOeMgPtr: usize,
   curPpOeEgPtr: usize,
+  curPnpMgPtr: usize,
+  curPnpEgPtr: usize,
+  curFmEgPtr: usize,
+  curPpRelMgPtr: usize,
+  curPpRelEgPtr: usize,
+  curShMgPtr: usize,
+  curShEgPtr: usize,
+  curStMgPtr: usize,
+  curStEgPtr: usize,
   curOut: usize,
-): i32 {
+): void {
   const wQ = unchecked(bb[QUEEN]) != 0 ? 1 : 0;
   const bQ = unchecked(bb[8 | QUEEN]) != 0 ? 1 : 0;
+  const curQ0Off = kbQ0Buckets(curKbLayoutId) * Q2_STRIDE_0;
   let sumMg: f32 = 0.0;
   let sumEg: f32 = 0.0;
-  const hasMg = mg != 0.0;
-  const hasEg = eg != 0.0;
 
   for (let view = 0; view < 2; view++) {
     const king = view == 0 ? wKing : bKing ^ 56;
     const mir = (king & 7) >= 4 ? 7 : 0;
-    const ms = king ^ mir;
-    const bk = (ms >> 3) * 4 + (ms & 7);
     const qs = view == 0 ? bQ : wQ;
+    const curBk = kbBucket(curKbLayoutId, qs, king);
+    const fitBk = kbBucket(fitKbLayoutId, qs, king);
     const sign: f32 = view == 0 ? 1.0 : -1.0;
 
-    const cBase = (qs == 0 ? Q2_OFF_0 : Q2_OFF_1) + bk * (qs == 0 ? Q2_STRIDE_0 : Q2_STRIDE_1);
+    const cBase = (qs == 0 ? 0 : curQ0Off) + curBk * (qs == 0 ? Q2_STRIDE_0 : Q2_STRIDE_1);
     const kOff = (qs << 6) + king;
-    let vMg: i32 = <i32>load<i16>(curKingMgPtr + (<usize>kOff << 1));
-    let vEg: i32 = <i32>load<i16>(curKingEgPtr + (<usize>kOff << 1));
+    let vMg: i32 = hasMg ? <i32>load<i16>(curKingMgPtr + (<usize>kOff << 1)) : 0;
+    let vEg: i32 = hasEg ? <i32>load<i16>(curKingEgPtr + (<usize>kOff << 1)) : 0;
 
-    const kbBase = J_KB_OFF + bk * J_BUCKET;
+    const kbBase = J_KB_OFF + fitBk * J_BUCKET;
     const stBase = J_STATE_OFF + qs * J_BUCKET;
-    const lfBase = J_LEAF_OFF + (bk * 2 + qs) * J_BUCKET;
+    const lfBase = J_LEAF_OFF + (qs * 32 + fitBk) * J_BUCKET;
 
     for (let j = 0; j < pCount; j++) {
       const type = unchecked(pType[j]);
@@ -878,48 +1130,32 @@ function emitJointTables(
       const cOff = compactOffQ2(qs, cls, sq);
       if (cOff >= 0) {
         const idx = cBase + cOff;
-        vMg += <i32>load<i16>(curPsqMgPtr + (<usize>idx << 1));
-        vEg += <i32>load<i16>(curPsqEgPtr + (<usize>idx << 1));
+        if (hasMg) vMg += <i32>load<i16>(curPsqMgPtr + (<usize>idx << 1));
+        if (hasEg) vEg += <i32>load<i16>(curPsqEgPtr + (<usize>idx << 1));
       }
       const entry = cls * 64 + sq;
       if (hasMg) {
-        const v = sign * mg;
-        unchecked((fIdx[nf] = <u32>(J_FLAT_OFF + entry)));
-        unchecked((fVal[nf++] = v));
-        unchecked((fIdx[nf] = <u32>(kbBase + entry)));
-        unchecked((fVal[nf++] = v));
-        unchecked((fIdx[nf] = <u32>(stBase + entry)));
-        unchecked((fVal[nf++] = v));
-        unchecked((fIdx[nf] = <u32>(lfBase + entry)));
-        unchecked((fVal[nf++] = v));
+        pushMg(J_FLAT_OFF + entry, sign);
+        pushMg(kbBase + entry, sign);
+        pushMg(stBase + entry, sign);
+        pushMg(lfBase + entry, sign);
       }
       if (hasEg) {
-        const v = sign * eg;
         const eOff = STRIDE + entry;
-        unchecked((fIdx[nf] = <u32>(J_FLAT_OFF + eOff)));
-        unchecked((fVal[nf++] = v));
-        unchecked((fIdx[nf] = <u32>(kbBase + eOff)));
-        unchecked((fVal[nf++] = v));
-        unchecked((fIdx[nf] = <u32>(stBase + eOff)));
-        unchecked((fVal[nf++] = v));
-        unchecked((fIdx[nf] = <u32>(lfBase + eOff)));
-        unchecked((fVal[nf++] = v));
+        pushEg(J_FLAT_OFF + eOff, sign);
+        pushEg(kbBase + eOff, sign);
+        pushEg(stBase + eOff, sign);
+        pushEg(lfBase + eOff, sign);
       }
     }
     const kStOff = J_KING_STATE_OFF + qs * 128;
     if (hasMg) {
-      const v = sign * mg;
-      unchecked((fIdx[nf] = <u32>(J_KING_BASE_OFF + king)));
-      unchecked((fVal[nf++] = v));
-      unchecked((fIdx[nf] = <u32>(kStOff + king)));
-      unchecked((fVal[nf++] = v));
+      pushMg(J_KING_BASE_OFF + king, sign);
+      pushMg(kStOff + king, sign);
     }
     if (hasEg) {
-      const v = sign * eg;
-      unchecked((fIdx[nf] = <u32>(J_KING_BASE_OFF + 64 + king)));
-      unchecked((fVal[nf++] = v));
-      unchecked((fIdx[nf] = <u32>(kStOff + 64 + king)));
-      unchecked((fVal[nf++] = v));
+      pushEg(J_KING_BASE_OFF + 64 + king, sign);
+      pushEg(kStOff + 64 + king, sign);
     }
     if (view == 0) {
       sumMg += <f32>vMg;
@@ -944,6 +1180,7 @@ function emitJointTables(
     const flip = us == 0 ? 0 : 56;
     const mirK = ((us == 0 ? wKing : bKing) & 7) >= 4 ? 7 : 0;
     const sign: f32 = us == 0 ? 1.0 : -1.0;
+    const half: f32 = sign * 0.5;
 
     let kOwn = 0;
     for (let i = 0; i < nOwn; i++) {
@@ -972,48 +1209,36 @@ function emitJointTables(
         const q2 = unchecked(ppOwn[j]);
         if (i < j) {
           const idx = row + q2;
-          ppMg += <i32>load<i16>(curPpOoMgPtr + (<usize>idx << 1));
-          ppEg += <i32>load<i16>(curPpOoEgPtr + (<usize>idx << 1));
+          if (hasMg) ppMg += <i32>load<i16>(curPpOoMgPtr + (<usize>idx << 1));
+          if (hasEg) ppEg += <i32>load<i16>(curPpOoEgPtr + (<usize>idx << 1));
         }
         const p2 = (q2 >> 3) * 8 + ((q2 & 7) ^ mirP);
         const pBase = J_PP_PAR_OFF + (p1 * 48 + p2) * 2;
         const lBase = J_PP_LEAF_OFF + (q1 * 48 + q2) * 2;
         if (hasMg) {
-          const v = sign * 0.5 * mg;
-          unchecked((fIdx[nf] = <u32>pBase));
-          unchecked((fVal[nf++] = v));
-          unchecked((fIdx[nf] = <u32>lBase));
-          unchecked((fVal[nf++] = v));
+          pushMg(pBase, half);
+          pushMg(lBase, half);
         }
         if (hasEg) {
-          const v = sign * 0.5 * eg;
-          unchecked((fIdx[nf] = <u32>(pBase + 1)));
-          unchecked((fVal[nf++] = v));
-          unchecked((fIdx[nf] = <u32>(lBase + 1)));
-          unchecked((fVal[nf++] = v));
+          pushEg(pBase + 1, half);
+          pushEg(lBase + 1, half);
         }
       }
       for (let j = 0; j < kEne; j++) {
         const q2 = unchecked(ppEne[j]);
         const idx = row + q2;
-        ppMg += <i32>load<i16>(curPpOeMgPtr + (<usize>idx << 1));
-        ppEg += <i32>load<i16>(curPpOeEgPtr + (<usize>idx << 1));
+        if (hasMg) ppMg += <i32>load<i16>(curPpOeMgPtr + (<usize>idx << 1));
+        if (hasEg) ppEg += <i32>load<i16>(curPpOeEgPtr + (<usize>idx << 1));
         const p2 = (q2 >> 3) * 8 + ((q2 & 7) ^ mirP);
         const pBase = J_PP_PAR_OFF + (1152 + p1 * 48 + p2) * 2;
         const lBase = J_PP_LEAF_OFF + (2304 + q1 * 48 + q2) * 2;
         if (hasMg) {
-          const v = sign * mg;
-          unchecked((fIdx[nf] = <u32>pBase));
-          unchecked((fVal[nf++] = v));
-          unchecked((fIdx[nf] = <u32>lBase));
-          unchecked((fVal[nf++] = v));
+          pushMg(pBase, sign);
+          pushMg(lBase, sign);
         }
         if (hasEg) {
-          const v = sign * eg;
-          unchecked((fIdx[nf] = <u32>(pBase + 1)));
-          unchecked((fVal[nf++] = v));
-          unchecked((fIdx[nf] = <u32>(lBase + 1)));
-          unchecked((fVal[nf++] = v));
+          pushEg(pBase + 1, sign);
+          pushEg(lBase + 1, sign);
         }
       }
     }
@@ -1026,15 +1251,60 @@ function emitJointTables(
     }
   }
 
+  // Piece x Pawn (pnp-pmir) pure spatial residual (bishop-shade parent removed so BISHOP_PAWNS owns shade)
+  if (nW + nB > 0) {
+    for (let j = 0; j < pCount; j++) {
+      const type = unchecked(pType[j]);
+      if (type < 1 || type > 4) continue;
+      const us = unchecked(pColor[j]);
+      const t = type - 1;
+      const vflip = us == 0 ? 0 : 56;
+      const sign: f32 = us == 0 ? 1.0 : -1.0;
+      const relS = unchecked(pSq[j]) ^ vflip;
+      const pFlip = (relS & 7) >= 4 ? 7 : 0;
+      const mP = relS ^ pFlip;
+      const pIdx32 = ((mP >> 3) << 2) | (mP & 3);
+      let pnpMg: i32 = 0;
+      let pnpEg: i32 = 0;
+      for (let pIsEne = 0; pIsEne < 2; pIsEne++) {
+        const useW = (us == 0 && pIsEne == 0) || (us == 1 && pIsEne == 1);
+        const pN = useW ? nW : nB;
+        const base32 = ((t * 2 + pIsEne) * 32 + pIdx32) * 48;
+        for (let k = 0; k < pN; k++) {
+          const relP = (useW ? unchecked(wPawns[k]) : unchecked(bPawns[k])) ^ vflip;
+          if (relP < 8 || relP >= 56) continue;
+          const mpP = (relP ^ pFlip) - 8;
+          const idx = base32 + mpP;
+          if (hasMg) pnpMg += <i32>load<i16>(curPnpMgPtr + (<usize>idx << 1));
+          if (hasEg) pnpEg += <i32>load<i16>(curPnpEgPtr + (<usize>idx << 1));
+          const lBase = J_PNP_LEAF_OFF + idx * 2;
+          if (hasMg) pushMg(lBase, sign);
+          if (hasEg) pushEg(lBase + 1, sign);
+        }
+      }
+      if (us == 0) {
+        sumMg += <f32>pnpMg;
+        sumEg += <f32>pnpEg;
+      } else {
+        sumMg -= <f32>pnpMg;
+        sumEg -= <f32>pnpEg;
+      }
+    }
+  }
+
   store<f32>(curOut, load<f32>(curOut) + sumMg);
   store<f32>(curOut + 4, load<f32>(curOut + 4) + sumEg);
-  return nf;
+  emitKpFmEg(hasEg, curFmEgPtr, J_FM_PAR_OFF, J_FM_LEAF_OFF, curOut);
+  if (jointPpRel) emitPpRel(hasMg, hasEg, ppRelOoOnly, curPpRelMgPtr, curPpRelEgPtr, curOut);
+  if (jointShSt9) emitShSt9(hasMg, hasEg, curShMgPtr, curShEgPtr, curStMgPtr, curStEgPtr, curOut);
 }
 
 const curSumBuf = memory.data(8);
 
 /**
  * Fused forward/backward step over `count` contiguous 32-byte .pos records and 8-byte .meta records in WASM memory.
+ * `phaseMask`: 0 = both MG+EG, 1 = MG-only (freeze EG), 2 = EG-only (freeze MG).
+ * When `egRawPtr` is non-zero, evaluates live `complexity(egRaw, pawns)` using the passed `COMPLEXITY_*` constants.
  * When `train` is true, accumulates gradients into `gradPtr` (zeroed when `zeroGrad` is true) and increments per-pair
  * touch counts in `touchPtr` (if non-zero). When `evalOutPtr` is non-zero, writes clamped predicted evals (engine
  * units) to `evalOutPtr[0..count-1]`.
@@ -1045,11 +1315,23 @@ export function stepBatch(
   weights: i32,
   recPtr: usize,
   metaPtr: usize,
+  egRawPtr: usize,
   count: i32,
   unitsPerLogit: f32,
-  scorePerCp: f32,
+  scoreKPtr: usize,
   wdl: f32,
+  phaseMask: i32,
+  compPawns: i32,
+  compFlanks: i32,
+  compEndgame: i32,
+  compOffset: i32,
   jointTables: bool,
+  jointPpRel: bool,
+  ppRelOoOnly: bool,
+  jointShSt9: bool,
+  fmOnly: bool,
+  curKbLayoutId: i32,
+  fitKbLayoutId: i32,
   train: bool,
   zeroGrad: bool,
   curTermsPtr: usize,
@@ -1061,13 +1343,22 @@ export function stepBatch(
   curPpOoEgPtr: usize,
   curPpOeMgPtr: usize,
   curPpOeEgPtr: usize,
+  curPnpMgPtr: usize,
+  curPnpEgPtr: usize,
+  curFmEgPtr: usize,
+  curPpRelMgPtr: usize,
+  curPpRelEgPtr: usize,
+  curShMgPtr: usize,
+  curShEgPtr: usize,
+  curStMgPtr: usize,
+  curStEgPtr: usize,
   touchPtr: usize,
   evalOutPtr: usize,
 ): f64 {
   if (train && zeroGrad) memory.fill(gradPtr, 0, (<usize>weights) << 2);
   const perUnit: f32 = 1.0 / unitsPerLogit;
-  const curSpMg = <i32>Mathf.round(load<f32>(curTermsPtr + (<usize>(F_SPACE * 2) << 2)));
-  const curSpEg = <i32>Mathf.round(load<f32>(curTermsPtr + (<usize>(F_SPACE * 2 + 1) << 2)));
+  const allowMg = phaseMask != 2;
+  const allowEg = phaseMask != 1;
   let loss: f64 = 0.0;
 
   for (let p = 0; p < count; p++) {
@@ -1088,7 +1379,8 @@ export function stepBatch(
     if (scored != 0 && wdl < 1.0) {
       const sc = <i32>load<i16>(rp + 28);
       if (sc != NO_SCORE) {
-        const sProb: f32 = 1.0 / (1.0 + Mathf.exp(-(<f32>sc * scorePerCp)));
+        const spc: f32 = load<f32>(scoreKPtr + (<usize>phase << 2));
+        const sProb: f32 = 1.0 / (1.0 + Mathf.exp(-(<f32>sc * spc)));
         target = wdl * result + (1.0 - wdl) * sProb;
       }
     }
@@ -1105,8 +1397,10 @@ export function stepBatch(
         eg = scF * (<f32>(PHASE_MAX - phase) * (1.0 / <f32>PHASE_MAX));
       }
     }
+    const emitMg: f32 = !fmOnly && allowMg ? mg : 0.0;
+    const emitEg: f32 = allowEg ? eg : 0.0;
 
-    if (drawn != 0 || (mg == 0.0 && eg == 0.0) || (evalOutPtr == 0 && mResRaw < 0)) {
+    if (drawn != 0 || (emitMg == 0.0 && emitEg == 0.0) || (evalOutPtr == 0 && mResRaw < 0)) {
       if (evalOutPtr != 0) store<f32>(evalOutPtr + (<usize>p << 2), drawn != 0 ? 0.0 : mEval);
       const pred0: f32 = 1.0 / (1.0 + Mathf.exp(-(mEval * perUnit)));
       const err0: f32 = pred0 - target;
@@ -1115,35 +1409,84 @@ export function stepBatch(
     }
 
     unpackRecord(rp);
-    extractTerms(curSpMg, curSpEg);
-    let nf = emitTermFeatures(mg, eg, train ? touchPtr : 0, curTermsPtr, curSumBuf);
-    if (jointTables) {
-      nf = emitJointTables(
-        nf,
-        mg,
-        eg,
-        curPsqMgPtr,
-        curPsqEgPtr,
-        curKingMgPtr,
-        curKingEgPtr,
-        curPpOoMgPtr,
-        curPpOoEgPtr,
-        curPpOeMgPtr,
-        curPpOeEgPtr,
-        curSumBuf,
-      );
+    nfMg = 0;
+    nfEg = 0;
+    const hasMg = emitMg != 0.0;
+    const hasEg = emitEg != 0.0;
+    if (fmOnly) {
+      store<f32>(curSumBuf, 0.0);
+      store<f32>(curSumBuf + 4, 0.0);
+      emitKpFmEg(hasEg, curFmEgPtr, 0, 1024, curSumBuf);
+    } else {
+      extractTerms();
+      emitTermFeatures(hasMg, hasEg, train ? touchPtr : 0, curTermsPtr, curSumBuf);
+      if (jointTables) {
+        emitJointTables(
+          hasMg,
+          hasEg,
+          jointPpRel,
+          ppRelOoOnly,
+          jointShSt9,
+          curKbLayoutId,
+          fitKbLayoutId,
+          curPsqMgPtr,
+          curPsqEgPtr,
+          curKingMgPtr,
+          curKingEgPtr,
+          curPpOoMgPtr,
+          curPpOoEgPtr,
+          curPpOeMgPtr,
+          curPpOeEgPtr,
+          curPnpMgPtr,
+          curPnpEgPtr,
+          curFmEgPtr,
+          curPpRelMgPtr,
+          curPpRelEgPtr,
+          curShMgPtr,
+          curShEgPtr,
+          curStMgPtr,
+          curStEgPtr,
+          curSumBuf,
+        );
+      }
     }
 
     const curMg = load<f32>(curSumBuf);
     const curEg = load<f32>(curSumBuf + 4);
-    let out: f32 = (mEval - (mg * curMg + eg * curEg)) * perUnit;
-    for (let k = 0; k < nf; k++) {
-      const idx = <usize>unchecked(fIdx[k]);
-      out += load<f32>(wPtr + (idx << 2)) * unchecked(fVal[k]);
+    let newMgLogit: f32 = 0.0;
+    if (hasMg) {
+      for (let k = 0; k < nfMg; k++) {
+        newMgLogit += load<f32>(wPtr + (<usize>unchecked(mgIdx[k]) << 2)) * unchecked(mgVal[k]);
+      }
+    }
+    let newEgLogit: f32 = 0.0;
+    if (hasEg) {
+      for (let k = 0; k < nfEg; k++) {
+        newEgLogit += load<f32>(wPtr + (<usize>unchecked(egIdx[k]) << 2)) * unchecked(egVal[k]);
+      }
     }
 
+    const dMgUnits: f32 = hasMg ? newMgLogit * unitsPerLogit - curMg : 0.0;
+    const dEgRaw: f32 = hasEg ? newEgLogit * unitsPerLogit - curEg : 0.0;
+    let dEgEff: f32 = dEgRaw;
+    let egGradScale: f32 = 1.0;
+    if (hasEg && egRawPtr != 0 && phase > 0 && phase < PHASE_MAX) {
+      const mEgRaw = <f32>load<i16>(egRawPtr + (<usize>p << 1));
+      const pawns = unchecked(bb[PAWN]) | unchecked(bb[8 | PAWN]);
+      const flanks = (pawns & KINGSIDE) != 0 && (pawns & QUEENSIDE) != 0 ? compFlanks : 0;
+      const c = <f32>(compPawns * <i32>popcnt(pawns) + flanks + compOffset);
+      const egOld = applyComplexity(mEgRaw, c);
+      const egRawNew = mEgRaw + dEgRaw;
+      const egNew = applyComplexity(egRawNew, c);
+      dEgEff = egNew - egOld;
+      if (c < 0.0 && Mathf.abs(egRawNew) < -c) egGradScale = 0.0;
+    }
+
+    const evUnits: f32 = mEval + emitMg * dMgUnits + emitEg * dEgEff;
+    const out: f32 = evUnits * perUnit;
+
     if (evalOutPtr != 0) {
-      let ev = out * unitsPerLogit;
+      let ev = evUnits;
       if (ev > EVAL_MAX) ev = EVAL_MAX;
       else if (ev < -EVAL_MAX) ev = -EVAL_MAX;
       store<f32>(evalOutPtr + (<usize>p << 2), ev);
@@ -1154,10 +1497,66 @@ export function stepBatch(
     loss += <f64>(sampleW * err * err);
     if (!train || sampleW == 0.0) continue;
     const dOut: f32 = 2.0 * sampleW * err * pred * (1.0 - pred);
-    for (let k = 0; k < nf; k++) {
-      const g = gradPtr + (<usize>unchecked(fIdx[k]) << 2);
-      store<f32>(g, load<f32>(g) + dOut * unchecked(fVal[k]));
+    if (hasMg) {
+      const dMg = dOut * emitMg;
+      for (let k = 0; k < nfMg; k++) {
+        const g = gradPtr + (<usize>unchecked(mgIdx[k]) << 2);
+        store<f32>(g, load<f32>(g) + dMg * unchecked(mgVal[k]));
+      }
+    }
+    if (hasEg && egGradScale != 0.0) {
+      const dEg = dOut * emitEg * egGradScale;
+      for (let k = 0; k < nfEg; k++) {
+        const g = gradPtr + (<usize>unchecked(egIdx[k]) << 2);
+        store<f32>(g, load<f32>(g) + dEg * unchecked(egVal[k]));
+      }
     }
   }
   return loss;
+}
+
+/**
+ * Validation-set STM censoring and residual-asymmetry audit over `count` records.
+ * Accumulates 4 float64 slots per term pair into `outPtr` (`4 * TERM_PAIRS` f64s, caller zeroes once):
+ *   [alignedWeight, antiWeight, alignedResidSum, antiResidSum],
+ * where `aligned` holds when side-to-move matches the feature's sign (`(val > 0) == (side == 0)`), and
+ * residual is owner-oriented `(result - pred)` (`> 0` when the `+val` side outperformed `evalPtr`).
+ */
+export function auditStmBatch(
+  recPtr: usize,
+  metaPtr: usize,
+  evalPtr: usize,
+  count: i32,
+  unitsPerLogit: f32,
+  outPtr: usize,
+): void {
+  const invUpl: f64 = 1.0 / <f64>unitsPerLogit;
+  for (let p = 0; p < count; p++) {
+    const mp = metaPtr + (<usize>p << 3);
+    const flags = <i32>load<i16>(mp + 4);
+    const mResRaw = <i32>load<i16>(mp + 6);
+    if (((flags >> 6) & 1) != 0 || mResRaw < 0) continue;
+
+    const ev: f64 = <f64>load<f32>(evalPtr + (<usize>p << 2));
+    const pred: f64 = 1.0 / (1.0 + Math.exp(-(ev * invUpl)));
+    const resErr: f64 = <f64>mResRaw * 0.0001 - pred;
+
+    unpackRecord(recPtr + (<usize>p << 5));
+    extractTerms();
+    for (let i = 0; i < tLen; i++) {
+      const pair = unchecked(tPair[i]);
+      const fm = unchecked(tMg[i]);
+      const val = fm != 0.0 ? fm : unchecked(tEg[i]);
+      if (val == 0.0) continue;
+      const isPos = val > 0.0;
+      const absVal: f64 = <f64>(isPos ? val : -val);
+      const aligned = isPos == (side == 0);
+      const ownerErr: f64 = isPos ? resErr : -resErr;
+      const base = outPtr + (<usize>(pair * 4) << 3);
+      const wOff = aligned ? base : base + 8;
+      const rOff = aligned ? base + 16 : base + 24;
+      store<f64>(wOff, load<f64>(wOff) + absVal);
+      store<f64>(rOff, load<f64>(rOff) + absVal * ownerErr);
+    }
+  }
 }

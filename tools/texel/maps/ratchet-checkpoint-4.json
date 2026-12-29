@@ -1,0 +1,174 @@
+{
+  "subject": "ratchet-checkpoint-4",
+  "engine": "ratchet",
+  "eval": {
+    "form": "static"
+  },
+  "defaults": {
+    "type": "i32",
+    "step": 1
+  },
+  "blocks": [
+    {
+      "name": "TEMPO_MG",
+      "min": 8,
+      "max": 64,
+      "c": 6,
+      "sources": [{ "file": "params.ts", "symbol": "TEMPO_MG" }]
+    },
+    {
+      "name": "TEMPO_EG",
+      "min": 0,
+      "max": 80,
+      "c": 10,
+      "sources": [{ "file": "params.ts", "symbol": "TEMPO_EG" }]
+    },
+    {
+      "name": "NMP_DEPTH_MUL",
+      "min": 48,
+      "max": 144,
+      "c": 10,
+      "sources": [{ "file": "params.ts", "symbol": "NMP_DEPTH_MUL" }]
+    },
+    {
+      "name": "NMP_STATIC_BASE",
+      "min": 64,
+      "max": 300,
+      "c": 20,
+      "sources": [{ "file": "params.ts", "symbol": "NMP_STATIC_BASE" }]
+    },
+    {
+      "name": "NMP_STATIC_PER",
+      "min": 4,
+      "max": 36,
+      "c": 2,
+      "sources": [{ "file": "params.ts", "symbol": "NMP_STATIC_PER" }]
+    },
+    {
+      "name": "NMP_EVAL_MARGIN",
+      "min": 0,
+      "max": 96,
+      "c": 10,
+      "sources": [{ "file": "params.ts", "symbol": "NMP_EVAL_MARGIN" }]
+    },
+    {
+      "name": "RAZOR_MARGIN",
+      "min": 96,
+      "max": 360,
+      "c": 24,
+      "sources": [{ "file": "params.ts", "symbol": "RAZOR_MARGIN" }]
+    },
+    {
+      "name": "SE_MARGIN",
+      "min": 6,
+      "max": 32,
+      "c": 1,
+      "sources": [{ "file": "params.ts", "symbol": "SE_MARGIN" }]
+    },
+    {
+      "name": "SE_DOUBLE_MARGIN",
+      "min": 8,
+      "max": 64,
+      "c": 6,
+      "sources": [{ "file": "params.ts", "symbol": "SE_DOUBLE_MARGIN" }]
+    },
+    {
+      "name": "CORR_HUBER",
+      "min": 48,
+      "max": 240,
+      "c": 24,
+      "sources": [{ "file": "params.ts", "symbol": "CORR_HUBER" }]
+    },
+    {
+      "name": "RFP_MARGIN",
+      "min": 40,
+      "max": 140,
+      "c": 8,
+      "sources": [{ "file": "params.ts", "symbol": "RFP_MARGIN" }]
+    },
+    {
+      "name": "RFP_IMPROVING",
+      "min": 16,
+      "max": 112,
+      "c": 10,
+      "sources": [{ "file": "params.ts", "symbol": "RFP_IMPROVING" }]
+    },
+    {
+      "name": "RFP_TREND_D1",
+      "min": 0,
+      "max": 72,
+      "c": 8,
+      "sources": [{ "file": "params.ts", "symbol": "RFP_TREND_D1" }]
+    },
+    {
+      "name": "RFP_TREND_D2",
+      "min": 0,
+      "max": 96,
+      "c": 8,
+      "sources": [{ "file": "params.ts", "symbol": "RFP_TREND_D2" }]
+    },
+    {
+      "name": "BUDGET_PRUNE_FLOOR",
+      "min": 192,
+      "max": 960,
+      "c": 56,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_PRUNE_FLOOR" }]
+    },
+    {
+      "name": "BUDGET_BASE",
+      "min": 64,
+      "max": 512,
+      "c": 28,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_BASE" }]
+    },
+    {
+      "name": "BUDGET_RANK_SCALE",
+      "min": 64,
+      "max": 448,
+      "c": 14,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_RANK_SCALE" }]
+    },
+    {
+      "name": "BUDGET_NON_PV",
+      "min": 64,
+      "max": 512,
+      "c": 36,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_NON_PV" }]
+    },
+    {
+      "name": "BUDGET_NOT_IMP",
+      "min": 32,
+      "max": 448,
+      "c": 32,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_NOT_IMP" }]
+    },
+    {
+      "name": "BUDGET_CUT",
+      "min": 32,
+      "max": 448,
+      "c": 32,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_CUT" }]
+    },
+    {
+      "name": "BUDGET_FAIL_HIGH",
+      "min": 32,
+      "max": 448,
+      "c": 32,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_FAIL_HIGH" }]
+    },
+    {
+      "name": "BUDGET_ALPHA_RAISE",
+      "min": 0,
+      "max": 384,
+      "c": 28,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_ALPHA_RAISE" }]
+    },
+    {
+      "name": "BUDGET_HIST_STEP",
+      "min": 48,
+      "max": 384,
+      "c": 26,
+      "sources": [{ "file": "params.ts", "symbol": "BUDGET_HIST_STEP" }]
+    }
+  ]
+}

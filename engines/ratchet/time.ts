@@ -16,12 +16,18 @@
  * BestmoveStabilityScale, is left out: its first row could not act behind `uncertain`,
  * and the node share already reads a settled move.
  *
- * In sudden death with an increment under the overhead, the moves counted ahead fall
- * with a low clock (Stockfish 23493de0 TimeManagement::init, one move per 20 ms). Two
- * forms are rejected. Stockfish applies the fall at every increment, which also drops
- * the increments counted and so changes play on a clock that pays its overhead.
- * Ethereal 60f4d5c tm_init takes the overhead once from the clock, which changes the
- * limits on every clock.
+ * In sudden death with an increment under the overhead, the multi-move net overhead
+ * reserve is capped at TM_SD_RESERVE_CAP / 4096 of the clock. Two forms are rejected:
+ * Stockfish 23493de0 TimeManagement::init's one-move-per-20-ms fall holds back half of a
+ * low clock (and applies at every increment), while single-overhead deduction
+ * (Ethereal 60f4d5c tm_init, Lynx ae1c2768 TimeManager.cs) changes every clock and leaves
+ * too little cushion in ultra-fast sudden death. Clocks whose increment pays the overhead
+ * are unchanged.
+ *
+ * With moves to go, the soft limit divides a padded horizon (Ethereal 0e47e9b tm_init)
+ * and the hard multiplier tapers toward the control (Stockfish 19 TimeManagement::init
+ * maxScale). Rejected: Weiss c735b8f InitTimeManagement's unpadded 0.7 / mtg with an
+ * untapered hard multiplier, which hoards early clock and risks the last moves.
  *
  * Every limit is in the host clock's milliseconds. Under the node clock the host
  * counts nodes as time, so these rules stay deterministic there.
@@ -36,17 +42,23 @@ import {
   TM_HARD_CAP,
   TM_HARD_MUL,
   TM_INC_MOVES,
-  TM_INC_MOVES_PER_MS,
   TM_MTG_CAP,
+  TM_MTG_HARD_BASE,
+  TM_MTG_HARD_PER,
+  TM_MTG_PAD,
   TM_MTG_SHARE,
   TM_NODE_BASE,
   TM_NODE_MUL,
   TM_ONE_MOVE,
   TM_OVERHEAD,
+  TM_SD_RESERVE_CAP,
   TM_SHARE,
   TM_SHARE_CAP,
 } from "./params";
 import { hostClock, hostPoll } from "../../core/host";
+
+/** uniform binary radix for every fractional TM_* constant in params.ts */
+const TM_SCALE: f64 = 4096.0;
 
 /** whether this search has a clock to keep */
 export let timed = false;
@@ -66,11 +78,17 @@ const RULE_HARD_BETWEEN = 2;
 const RULE_HARD_INSIDE = 3;
 const RULE_HOST = 4;
 const RULE_NODES = 5;
+const CAP_NONE = 0;
+const CAP_ONE = 1;
+const CAP_SHARE = 2;
+const CAP_HARD = 3;
 let traceRule = RULE_NONE;
 let traceElapsed: f64 = 0;
 let traceScore: f64 = 1;
 let traceNode: f64 = 1;
 let traceVeto = 0;
+let traceBestShare: f64 = -1;
+let traceCap = CAP_NONE;
 
 /**
  * Sets the limits of one search from the host's (a limit not given is negative):
@@ -86,25 +104,59 @@ export function startClock(timeMs: f64, incMs: f64, movesToGo: i32, moveTimeMs: 
   traceScore = 1;
   traceNode = 1;
   traceVeto = 0;
+  traceBestShare = -1;
+  traceCap = CAP_NONE;
+  const overhead = <f64>TM_OVERHEAD;
   if (moveTimeMs >= 0) {
     soft = f64.MAX_VALUE;
-    hard = max<f64>(1, moveTimeMs - TM_OVERHEAD);
+    hard = max<f64>(1, moveTimeMs - overhead);
   } else if (timeMs >= 0) {
     const inc = max<f64>(0, incMs);
+    const hardCapFrac = <f64>TM_HARD_CAP / TM_SCALE;
+    let hardMul = <f64>TM_HARD_MUL / TM_SCALE;
     if (movesToGo > 0) {
       const mtg = <f64>min(movesToGo, TM_MTG_CAP);
-      const left = max<f64>(1, timeMs + mtg * (inc - TM_OVERHEAD));
-      soft = min<f64>(left * TM_MTG_SHARE / mtg, TM_HARD_CAP * timeMs);
+      const left = max<f64>(1, timeMs + mtg * (inc - overhead));
+      const rawSoft = (left * (<f64>TM_MTG_SHARE / TM_SCALE)) / (mtg + <f64>TM_MTG_PAD);
+      const capSoft = hardCapFrac * timeMs;
+      if (rawSoft >= capSoft) {
+        soft = capSoft;
+        traceCap = CAP_SHARE;
+      } else {
+        soft = rawSoft;
+      }
+      hardMul = min<f64>(hardMul, (<f64>TM_MTG_HARD_BASE + <f64>TM_MTG_HARD_PER * mtg) / TM_SCALE);
     } else {
-      // Each move counted ahead brings one increment and costs one overhead. An increment under
-      // the overhead leaves a net cost, and at the full count that cost is the whole of a low clock.
-      // So the count then falls with the clock, and the cost is at most half of the clock.
-      const ahead = inc < TM_OVERHEAD ? min<f64>(TM_INC_MOVES, timeMs * TM_INC_MOVES_PER_MS) : TM_INC_MOVES;
-      const left = max<f64>(1, timeMs + ahead * (inc - TM_OVERHEAD));
-      soft = min<f64>(left * TM_SHARE, TM_SHARE_CAP * timeMs);
+      // Each move counted ahead brings one increment and costs one overhead. When increment is
+      // under overhead, cap the multi-move net reserve at TM_SD_RESERVE_CAP / 4096 of the clock
+      // so a low sudden-death clock is neither halved nor stripped of its safety cushion.
+      const incMoves = <f64>TM_INC_MOVES;
+      const left =
+        inc < overhead
+          ? max<f64>(1, timeMs - min<f64>(incMoves * (overhead - inc), (<f64>TM_SD_RESERVE_CAP / TM_SCALE) * timeMs))
+          : max<f64>(1, timeMs + incMoves * (inc - overhead));
+      const rawSoft = left * (<f64>TM_SHARE / TM_SCALE);
+      const capSoft = (<f64>TM_SHARE_CAP / TM_SCALE) * timeMs;
+      if (rawSoft >= capSoft) {
+        soft = capSoft;
+        traceCap = CAP_SHARE;
+      } else {
+        soft = rawSoft;
+      }
     }
-    hard = max<f64>(1, min<f64>(TM_HARD_MUL * soft, TM_HARD_CAP * timeMs - TM_OVERHEAD));
-    if (legalMoves == 1) soft = min<f64>(soft, TM_ONE_MOVE);
+    const rawHard = hardMul * soft;
+    const capHard = hardCapFrac * timeMs - overhead;
+    if (rawHard >= capHard) {
+      hard = max<f64>(1, capHard);
+      if (traceCap == CAP_NONE) traceCap = CAP_HARD;
+    } else {
+      hard = max<f64>(1, rawHard);
+    }
+    const oneMove = <f64>TM_ONE_MOVE;
+    if (legalMoves == 1 && oneMove < soft) {
+      soft = oneMove;
+      traceCap = CAP_ONE;
+    }
   } else {
     timed = false;
   }
@@ -117,6 +169,10 @@ export function noClock(): void {
 
 /** the node limit of the next goClock search, from a `go nodes`; negative for none */
 let nodeLimit: f64 = -1;
+/** whether `go nodes` stops between iterations (soft limit) rather than mid-search */
+let softNodes = false;
+/** hard node-cap multiplier under SoftNodes to stop search explosions */
+const SOFT_NODE_HARD_MUL: f64 = 100.0;
 
 /**
  * Sets the node limit of the next goClock search, which clears it at its end; negative for none. The search
@@ -131,6 +187,18 @@ export function setNodeLimit(nodes: f64): void {
 }
 
 /**
+ * Toggles UCI `SoftNodes`: when non-zero, `go nodes N` stops between completed iterations once nodes reach N,
+ * while mid-iteration checks enforce only a 100x hard cap against search explosions. Follows Berserk f5aaf80
+ * SOFT_NODES (`Limits.nodes = Limits.softNodes * 100`). Rejected: Viridithas 070dbab SearchLimit::SoftNodes
+ * (8x hard cap, which can abort deep aspiration re-searches mid-iteration) and Stormphrax e22013c
+ * DatagenHardNodeLimit (a fixed 8.4M constant that does not scale with N).
+ * Feature: Time_Management.
+ */
+export function setSoftNodes(on: i32): void {
+  softNodes = on != 0;
+}
+
+/**
  * Whether the search must stop now: the host has input waiting, its node limit
  * is reached, or the hard limit has passed.
  */
@@ -139,9 +207,12 @@ export function mustStop(nodes: f64): bool {
     traceRule = RULE_HOST;
     return true;
   }
-  if (nodeLimit >= 0 && nodes >= nodeLimit) {
-    traceRule = RULE_NODES;
-    return true;
+  if (nodeLimit >= 0) {
+    const cap = softNodes ? nodeLimit * SOFT_NODE_HARD_MUL : nodeLimit;
+    if (nodes >= cap) {
+      traceRule = RULE_NODES;
+      return true;
+    }
   }
   if (!timed) return false;
   const elapsed = hostClock(nodes) - start;
@@ -162,19 +233,22 @@ export function mayContinue(nodes: f64, bestShare: f64, uncertain: bool, score: 
   }
   if (!timed) return true;
   // a rise counts as no fall; before three iterations there is no window, so no factor
+  const fallMin = <f64>TM_FALL_MIN / TM_SCALE;
+  const fallMax = <f64>TM_FALL_MAX / TM_SCALE;
+  const fallBase = <f64>TM_FALL_BASE / TM_SCALE;
+  const fallPer = <f64>TM_FALL_PER / TM_SCALE;
   const scale: f64 =
-    scores >= 3
-      ? max<f64>(TM_FALL_MIN, min<f64>(TM_FALL_MAX, TM_FALL_BASE + TM_FALL_PER * <f64>max(0, score1 - score)))
-      : 1;
+    scores >= 3 ? max<f64>(fallMin, min<f64>(fallMax, fallBase + fallPer * <f64>max(0, score1 - score))) : 1;
   score1 = score2;
   score2 = score3;
   score3 = score;
   scores++;
-  const node = TM_NODE_BASE + TM_NODE_MUL * (1 - bestShare);
+  const node = <f64>TM_NODE_BASE / TM_SCALE + (<f64>TM_NODE_MUL / TM_SCALE) * (1 - bestShare);
   const elapsed = hostClock(nodes) - start;
   traceElapsed = elapsed;
   traceScore = scale;
   traceNode = node;
+  traceBestShare = bestShare;
   if (elapsed >= hard) {
     traceRule = RULE_HARD_BETWEEN;
     return false;
@@ -192,8 +266,9 @@ export function mayContinue(nodes: f64, bestShare: f64, uncertain: bool, score: 
  * The last timed search's record, by field: 0 the rule that ended it (0 none: its depth, or no move to search; 1 the
  * soft limit; 2 the hard limit between iterations; 3 the hard limit inside one; 4 the host's stop; 5 the node limit),
  * 1 the clock's milliseconds it took, 2 the soft limit, 3 the hard limit, 4 the score factor, 5 the node factor, 6 the
- * iterations that went on past the soft limit because the best move had just changed. It shows a time rule that is
- * dead or wrong in a match's trace.
+ * iterations that went on past the soft limit because the best move had just changed, 7 the raw best-move node share
+ * (-1 when mayContinue did not run), and 8 the startClock cap hit (0 none, 1 one-move, 2 share, 3 hard). It shows a
+ * time rule that is dead or wrong in a match's trace.
  */
 export function timeTrace(field: i32): f64 {
   switch (field) {
@@ -204,6 +279,8 @@ export function timeTrace(field: i32): f64 {
     case 4: return traceScore;
     case 5: return traceNode;
     case 6: return <f64>traceVeto;
+    case 7: return traceBestShare;
+    case 8: return <f64>traceCap;
     default: return -1;
   }
 }

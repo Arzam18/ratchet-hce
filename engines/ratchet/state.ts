@@ -25,23 +25,35 @@ import {
 import { bb, board, make, makeNull, ply, unmake, unmakeNull } from "../../core/position";
 import { Z_PIECE } from "../../core/zobrist";
 import {
+  PNP_KIND_CASTLE,
+  PNP_KIND_EP,
+  PNP_KIND_PROMO,
+  pnpOnMove,
+  pnpOnNull,
+  refreshPnp,
+} from "./pnp";
+import { ppRelOnNull, refreshPpRel } from "./pprel";
+import {
   KB_B,
   KB_W,
-  MAT_SIGNED,
+  MAT_SIGNED_EG,
+  MAT_SIGNED_MG,
   STATE_B,
   STATE_W,
   bQState,
   refreshPsqB,
   refreshPsqW,
-  scratchMat,
+  scratchMatEg,
+  scratchMatMg,
   wQState,
 } from "./psq";
 import { KB_QSTATES } from "./psq-tables";
 
 const FLAG_RARE = FLAG_CASTLE | FLAG_EP | (7 << 12);
 
-/** signed packed material, White's view */
-let mat: i32 = 0;
+/** unpacked signed material in i32, White's view (zero i16 wrap risk even for arbitrary FENs) */
+export let matMg: i32 = 0;
+export let matEg: i32 = 0;
 /** White's and pre-negated Black's king-perspective sums (including king PSQT); wBase/bBase < 0 marks dirty */
 let psqW: i32 = 0;
 let psqB: i32 = 0;
@@ -70,7 +82,7 @@ export let minorKey: u64 = 0;
  * likewise). Feature: Static_Evaluation_Correction_History.
  */
 export let majorKey: u64 = 0;
-/** per-ply saved state, one 64-byte cache line per ply (5 u64 keys in slots 0..4, 5 i32 words in slots 10..14) */
+/** per-ply saved state, one 64-byte cache line per ply (5 u64 words in slots 0..4, 6 i32 words in slots 10..15) */
 const stateMem = memory.data(64 * (MAX_PLY + 1), 64);
 const stateU64 = changetype<StaticArray<u64>>(stateMem);
 const stateI32 = changetype<StaticArray<i32>>(stateMem);
@@ -79,31 +91,38 @@ const stateI32 = changetype<StaticArray<i32>>(stateMem);
 const MINOR_TYPES = (1 << KNIGHT) | (1 << BISHOP) | (1 << KING);
 const MAJOR_TYPES = (1 << ROOK) | (1 << QUEEN) | (1 << KING);
 
-/** returns the packed material + queen-state king-bucketed PSQT sum, refreshing any dirty perspective */
+/** returns the packed queen-state king-bucketed PSQT sum (without material), refreshing any dirty perspective */
 export function resolvePsq(wKing: i32, bKing: i32): i32 {
   if (wBase < 0) {
-    wBase = STATE_W[wKing] + (wQState() << 16);
-    psqW = refreshPsqW(wBase);
+    const wIdx = (wQState() << 6) | wKing;
+    wBase = STATE_W[wIdx];
+    psqW = refreshPsqW(wBase, wIdx);
   }
   if (bBase < 0) {
-    bBase = STATE_B[bKing] + (bQState() << 16);
-    psqB = refreshPsqB(bBase);
+    const bIdx = (bQState() << 6) | bKing;
+    bBase = STATE_B[bIdx];
+    psqB = refreshPsqB(bBase, bIdx);
   }
-  return mat + psqW + psqB;
+  return psqW + psqB;
 }
 
 /** sets the accumulators and the keys from the board, at a search's root */
 export function refresh(): void {
-  mat = scratchMat();
-  wBase = STATE_W[<i32>ctz(bb[KING])] + (wQState() << 16);
-  psqW = refreshPsqW(wBase);
-  bBase = STATE_B[<i32>ctz(bb[8 | KING])] + (bQState() << 16);
-  psqB = refreshPsqB(bBase);
+  matMg = scratchMatMg();
+  matEg = scratchMatEg();
+  const wIdx = (wQState() << 6) | <i32>ctz(bb[KING]);
+  wBase = STATE_W[wIdx];
+  psqW = refreshPsqW(wBase, wIdx);
+  const bIdx = (bQState() << 6) | <i32>ctz(bb[8 | KING]);
+  bBase = STATE_B[bIdx];
+  psqB = refreshPsqB(bBase, bIdx);
   pawnKey = scratchPawnKey();
   nonPawnKey[0] = scratchNonPawnKey(0);
   nonPawnKey[1] = scratchNonPawnKey(1);
   minorKey = scratchTypesKey(MINOR_TYPES);
   majorKey = scratchTypesKey(MAJOR_TYPES);
+  refreshPnp();
+  refreshPpRel();
 }
 
 /** sets the pawn key to one saved from this position, for the eval bench */
@@ -111,10 +130,11 @@ export function setPawnKey(key: u64): void {
   pawnKey = key;
 }
 
-/** loads a precomputed packed PSQ sum with clean perspectives, for the eval bench */
-export function setBenchPsq(packed: i32): void {
-  mat = packed;
-  psqW = 0;
+/** loads precomputed material and PSQ sums with clean perspectives, for the eval bench */
+export function setBenchPsq(mMg: i32, mEg: i32, packed: i32): void {
+  matMg = mMg;
+  matEg = mEg;
+  psqW = packed;
   psqB = 0;
   wBase = 0;
   bBase = 0;
@@ -180,11 +200,12 @@ export function scratchNonPawnKey(color: i32): u64 {
   stateU64[k + 3] = minorKey;
   stateU64[k + 4] = majorKey;
   const p = ply << 4;
-  stateI32[p + 10] = mat;
-  stateI32[p + 11] = psqW;
-  stateI32[p + 12] = psqB;
-  stateI32[p + 13] = wBase;
-  stateI32[p + 14] = bBase;
+  stateI32[p + 10] = matMg;
+  stateI32[p + 11] = matEg;
+  stateI32[p + 12] = psqW;
+  stateI32[p + 13] = psqB;
+  stateI32[p + 14] = wBase;
+  stateI32[p + 15] = bBase;
 }
 
 @inline function restoreState(): void {
@@ -195,11 +216,12 @@ export function scratchNonPawnKey(color: i32): u64 {
   minorKey = stateU64[k + 3];
   majorKey = stateU64[k + 4];
   const p = ply << 4;
-  mat = stateI32[p + 10];
-  psqW = stateI32[p + 11];
-  psqB = stateI32[p + 12];
-  wBase = stateI32[p + 13];
-  bBase = stateI32[p + 14];
+  matMg = stateI32[p + 10];
+  matEg = stateI32[p + 11];
+  psqW = stateI32[p + 12];
+  psqB = stateI32[p + 13];
+  wBase = stateI32[p + 14];
+  bBase = stateI32[p + 15];
 }
 
 /** invalidates perspective(s) whose queen-presence state changes when `color` gains or loses its only queen */
@@ -234,6 +256,7 @@ function doMoveRare(m: i32, piece: i32, from: i32, to: i32): void {
     minorKey ^= kz;
     majorKey ^= kz ^ rz;
     nonPawnKey[piece >> 3] ^= rz;
+    pnpOnMove(ply, <u32>piece | (<u32>from << 4) | (<u32>to << 10) | (PNP_KIND_CASTLE << 20));
     make(m);
     return;
   }
@@ -255,12 +278,14 @@ function doMoveRare(m: i32, piece: i32, from: i32, to: i32): void {
       }
     }
     if (captured) {
-      mat -= MAT_SIGNED[captured];
+      matMg -= MAT_SIGNED_MG[captured];
+      matEg -= MAT_SIGNED_EG[captured];
       xorNonKing(captured, captured & 7, Z_PIECE[(captured << 6) + to]);
     }
     const kz = Z_PIECE[pBase + from] ^ Z_PIECE[pBase + to];
     minorKey ^= kz;
     majorKey ^= kz;
+    pnpOnMove(ply, <u32>piece | (<u32>from << 4) | (<u32>to << 10) | (<u32>captured << 16));
     make(m);
     return;
   }
@@ -271,7 +296,8 @@ function doMoveRare(m: i32, piece: i32, from: i32, to: i32): void {
     if (promo == QUEEN && bb[arrives] == 0) invalidateQueen(piece >> 3);
     const pFrom = (piece << 6) + from;
     const pTo = (arrives << 6) + to;
-    mat += MAT_SIGNED[arrives] - MAT_SIGNED[piece];
+    matMg += MAT_SIGNED_MG[arrives] - MAT_SIGNED_MG[piece];
+    matEg += MAT_SIGNED_EG[arrives] - MAT_SIGNED_EG[piece];
     if (wBase >= 0) psqW += KB_W[wBase + pTo] - KB_W[wBase + pFrom];
     if (bBase >= 0) psqB += KB_B[bBase + pTo] - KB_B[bBase + pFrom];
     pawnKey ^= Z_PIECE[pFrom];
@@ -283,11 +309,13 @@ function doMoveRare(m: i32, piece: i32, from: i32, to: i32): void {
       const ct = captured & 7;
       if (ct == QUEEN && bb[captured] == (<u64>1) << <u64>to) invalidateQueen(captured >> 3);
       const cAt = (captured << 6) + to;
-      mat -= MAT_SIGNED[captured];
+      matMg -= MAT_SIGNED_MG[captured];
+      matEg -= MAT_SIGNED_EG[captured];
       if (wBase >= 0) psqW -= KB_W[wBase + cAt];
       if (bBase >= 0) psqB -= KB_B[bBase + cAt];
       xorNonKing(captured, ct, Z_PIECE[cAt]);
     }
+    pnpOnMove(ply, PNP_KIND_PROMO << 20);
     make(m);
     return;
   }
@@ -299,10 +327,12 @@ function doMoveRare(m: i32, piece: i32, from: i32, to: i32): void {
   const cs = to ^ 8;
   const victim = piece ^ 8;
   const vAt = (victim << 6) + cs;
-  mat -= MAT_SIGNED[victim];
+  matMg -= MAT_SIGNED_MG[victim];
+  matEg -= MAT_SIGNED_EG[victim];
   if (wBase >= 0) psqW += KB_W[wBase + pTo] - KB_W[wBase + pFrom] - KB_W[wBase + vAt];
   if (bBase >= 0) psqB += KB_B[bBase + pTo] - KB_B[bBase + pFrom] - KB_B[bBase + vAt];
   pawnKey ^= Z_PIECE[pFrom] ^ Z_PIECE[pTo] ^ Z_PIECE[vAt];
+  pnpOnMove(ply, <u32>piece | (<u32>from << 4) | (<u32>to << 10) | (PNP_KIND_EP << 20));
   make(m);
 }
 
@@ -334,11 +364,13 @@ export function doMove(m: i32): void {
     const ct = captured & 7;
     if (ct == QUEEN && bb[captured] == (<u64>1) << <u64>to) invalidateQueen(captured >> 3);
     const cAt = (captured << 6) + to;
-    mat -= MAT_SIGNED[captured];
+    matMg -= MAT_SIGNED_MG[captured];
+    matEg -= MAT_SIGNED_EG[captured];
     if (wBase >= 0) psqW -= KB_W[wBase + cAt];
     if (bBase >= 0) psqB -= KB_B[bBase + cAt];
     xorNonKing(captured, ct, Z_PIECE[cAt]);
   }
+  pnpOnMove(ply, <u32>piece | (<u32>from << 4) | (<u32>to << 10) | (<u32>captured << 16));
   make(m);
 }
 
@@ -349,6 +381,8 @@ export function undoMove(m: i32): void {
 
 /** a null move changes no piece, so the accumulators and the keys stand */
 export function doNull(): void {
+  pnpOnNull(ply);
+  ppRelOnNull(ply);
   makeNull();
 }
 

@@ -61,8 +61,9 @@ export const O_AT_BETA = 256;
  * at a non-check node entry after staticEval and improving: word 1 flags (side, pv, cut, hit, tBound << 4, excl,
  * improving, halfmove << 8, depth << 15, ply << 21, hasTMove << 27, root << 28, parentNull << 29, parentCheck << 30,
  * hasPieces << 31); 2 pawn | nonPawn0 << 14 | tPv << 28 | gpCheck << 29 | gpNull << 30; 3 nonPawn1 | minor << 14;
- * 4 major | raw << 16; 5 corrCont; 6 alpha; 7 beta; 8 staticEval | pruneEval << 16; 9 tScore | parentStatic << 16;
- * 10 phase | tDepth << 5 | stmPieces << 12 | corr << 16; 11 pre-loop outcome (C_ | PF_) | score << 16
+ * 4 major | raw << 16; 5 corrCont | budget << 16; 6 alpha; 7 beta; 8 staticEval | pruneEval << 16; 9 tScore |
+ * parentStatic << 16; 10 phase | tDepth << 5 | stmPieces << 12 | corr << 16; 11 pre-loop outcome (C_ | PF_) |
+ * score << 16
  */
 export const K_NODE_ENTRY = 10;
 /**
@@ -136,13 +137,40 @@ export const MO_EXTENDED = 32;
  */
 export const K_SHADOW = 13;
 /**
- * Regime 2 (out-of-tree deep verifier dump: RFP d >= 5, NMP cut, ProbCut cut): word 1 entryAt; 2 site | depth << 4 |
- * cutNode << 10 | side << 11 | castling << 12 | ep << 16 | halfmove << 23 | improving << 30 | pvNode << 31; 3 alpha;
- * 4 beta; 5 cutScore; 6 staticEval | pruneEval << 16; 7 probcutMove; 8 hashLo32; 9 hashHi32; 10 tMove; 11 tScore |
+ * Regime 2 (out-of-tree deep verifier dump: RFP d >= 5, NMP cut, ProbCut cut, and the move loop's cut as their
+ * control): word 1 entryAt; 2 site | depth << 4 | cutNode << 10 | side << 11 | castling << 12 | ep << 16 |
+ * halfmove << 23 | improving << 30 | pvNode << 31; 3 alpha; 4 beta; 5 cutScore; 6 staticEval | pruneEval << 16;
+ * 7 probcutMove, or at SH_LOOP_CUT the node's PF_ flags; 8 hashLo32; 9 hashHi32; 10 tMove; 11 tScore |
  * tBound << 16 | tDepth << 20; payload words 12..19 hold nibble-packed board[0..63], 20 parentMove, 21 gpStatic,
  * 22 ply | rootDepth << 8, 23 preLoopNodes
  */
 export const K_SHADOW_DEEP = 14;
+/**
+ * at a singular extension test (after the excluded search): word 1 entryAt (-1 in check); 2 depth | tDepth << 7 |
+ * phase << 14 | flags (SEF_) << 19 | (ext + 8) << 25; 3 tScore; 4 sBeta; 5 sv; 6 alpha; 7 beta; 8 ssDoubleBefore;
+ * 9 exclNodes; 10 (rootDepth & 255) | budget << 8; 11 ply
+ */
+export const K_SINGULAR = 15;
+/**
+ * right after K_NODE_ENTRY when enabled: word 1 entryAt; 2 corrAbsSum; 3 corrFastAbs; 4 coldSlow | contWarm << 3 |
+ * hasCont << 4 | diffSrc << 5; 5 evalDiff; 6 rawDiff; 7 corrPawn; 8 corrNonPawn; 9 corrMinor; 10 corrMajor;
+ * 11 corrContVal
+ */
+export const K_NODE_CORR = 16;
+/**
+ * right after an LMR-considered move finishes (paired 1:1 with K_LMR): word 1 lmrAt; 2 entryAt (-1 in check);
+ * 3 redNodes; 4 zwsResNodes; 5 moveNodes; 6 phase | stopped << 5 | excl << 6 | check << 7; 7 finalNewDepth;
+ * 8 baseNewDepth; 9 bestBefore; 10 redScore; 11 alphaBefore
+ */
+export const K_LMR_WORK = 17;
+
+/** K_SINGULAR word 2 flags (bits 19..24) */
+export const SEF_PV = 1;
+export const SEF_CUT = 2;
+export const SEF_TT_PV = 4;
+export const SEF_TT_NOISY = 8;
+export const SEF_MULTICUT = 16;
+export const SEF_CHECK = 32;
 
 /** shadow probe pruning site IDs (low 4 bits of K_SHADOW / K_SHADOW_DEEP word 2) */
 export const SH_RFP = 0;
@@ -155,6 +183,12 @@ export const SH_HIST_PRUNE = 6;
 export const SH_SEE_QUIET = 7;
 export const SH_SEE_NOISY = 8;
 export const SH_BAD_NOISY_FUT = 9;
+/**
+ * K_SHADOW_DEEP alone, and no pruning site: a fail high from the move loop at a node that is not a PV node, not in
+ * check and not an excluded search, at the depth the loop searched. The verifier's verdict on it is the rate at
+ * which the verifier contradicts the search's own result. 10 is taken: reverse futility's deep dump counts there.
+ */
+export const SH_LOOP_CUT = 11;
 
 /** K_SHADOW outcome flags (bits 12..19 of word 2) */
 export const SF_CAPPED = 1;
@@ -193,6 +227,14 @@ export const X_MOVE_PRUNE = 2816;
 export const X_NODE_PRE_NODES = 3072;
 /** by ply (+ 128 when excluded): failed NMP score, or 0 */
 export const X_NODE_NMP_SCORE = 3328;
+/** by ply (0..127): low 32 bits of nodeCount at reduced search start, then reduced-search node delta */
+export const X_LMR_RED = 3584;
+/** by ply (0..127): low 32 bits of nodeCount at LMR re-search start, then ZWS re-search node delta */
+export const X_LMR_RES = 3712;
+/** by ply (0..127): score returned by LMR reduced search */
+export const X_LMR_SCORE = 3840;
+/** by ply (0..127): low 32 bits of nodeCount at singular excluded-search start */
+export const X_SE_START = 3968;
 
 // ---- the last eval's parts, from evalWith: words at X_EVAL plus an E_ offset; the runner reads them after it ----
 
@@ -266,6 +308,12 @@ export const B_MINOR_PAWN_DRAW = 12;
 export const B_ROOK_PAWN_DRAW = 13;
 /** evalWith, a bitbase-won KPK ending scored in E_MOP */
 export const B_KPK = 14;
+/** evalWith, a KNNvKP ending scored in E_MOP */
+export const B_KNNKP = 15;
+/** cannotWin, a recognized endgame fortress or draw scaling (KQKRPs, KPsK, KRPKB, KBPPKB) */
+export const B_FORTRESS = 16;
+/** evalWith, a KBNK ending scored in E_MOP */
+export const B_KBNK = 17;
 
 // ---- counters: a test's slots are 32 by depth (core/stat.ts statBin), its count reached and its hits fired ----
 
@@ -311,6 +359,26 @@ export const S_LMR_TERM = 576;
 export const S_LMR_HISTORY = 608;
 /** a cut in the move loop, by the cutting move's picker stage: its count of moves played */
 export const S_CUT_STAGE = 640;
+/** the table's probe in the main search, by depth: the probe, and its hit */
+export const S_TT_PROBE = 672;
+/** a table cut at or above beta, by depth: the cut, and the cuts at a node expected to cut */
+export const S_TT_CUT_HIGH = 704;
+/** a table cut at or below alpha, by depth: the cut, and the cuts at a node expected to cut */
+export const S_TT_CUT_LOW = 736;
+/** a table cut on an exact entry, by depth: the cut, and the cuts at or above beta */
+export const S_TT_CUT_EXACT = 768;
+/** a table cut, by the stored depth less the node's: the cut, and the fail lows at a node expected to cut */
+export const S_TT_CUT_SURPLUS = 800;
+/** quiescence's table use, by Q_ below */
+export const S_TT_QS = 832;
+/** a node in check that the table did not cut, by depth: the node, and its hit; such a node has no entry record */
+export const S_TT_CHECK = 864;
+
+/** S_TT_QS's slots: the probe and its hit; a cut by the entry's bound, and the cuts on an entry the search stored */
+export const Q_PROBE = 0;
+export const Q_CUT_UPPER = 1;
+export const Q_CUT_LOWER = 2;
+export const Q_CUT_EXACT = 3;
 
 /** LMR's terms, as offsets from S_LMR_TERM */
 export const T_EARLY_STAGE = 0;

@@ -6,8 +6,9 @@
  *
  * It also checks engines/ratchet/FEATURES.md against the comments. A comment names the features it implements as
  * "Feature: Delta_Pruning." or "Features: A, B.", each a CPW page name or "Page#Section". FEATURES.md has one
- * section per feature: a "Used in" line this tool writes from those keys, and dated implementations, each of which
- * cites an engine and revision of SOURCES.md, or a publication in italics. CI runs it after the gates.
+ * section per feature: a "Used in" line this tool writes from those keys, dated implementations (each citing an
+ * engine and revision of SOURCES.md, or a publication in italics), and an optional "Own form:" paragraph for
+ * substantive Ratchet-original departures. CI runs it after the gates.
  *
  *   bun tools/citations.ts            one line per finding, as file:line; exits 1 if any
  *   bun tools/citations.ts --census   also every engine and revision cited, with its count
@@ -161,14 +162,18 @@ if (existsSync(featuresPath)) {
   }
   const sections = new Set<string>();
   let key = "";
-  // a list item and its indented continuation lines read as one line, starting where the item starts
+  // a list item and its indented continuation lines, or an "Own form:" paragraph and its wrapped lines, read as one
   const lines: { l: string; n: number }[] = [];
   doc.split("\n").forEach((l, n) => {
     const last = lines[lines.length - 1];
     if (/^ {2}\S/.test(l) && last?.l.startsWith("- ")) last.l += " " + l.trim();
+    else if (/^\S/.test(l) && !/^(## |- |<!-- |Used in: |Own form: )/.test(l) && last?.l.startsWith("Own form: "))
+      last.l += " " + l.trim();
     else lines.push({ l, n });
   });
   const withUsedIn = new Set<string>();
+  const withOwnForm = new Set<string>();
+  const engineFiles = new Set(readdirSync(dir).filter((f) => f.endsWith(".ts")));
   lines.forEach(({ l, n: i }) => {
     const at = `engines/ratchet/FEATURES.md:${i + 1}`;
     if (l.startsWith("## ")) {
@@ -178,6 +183,14 @@ if (existsSync(featuresPath)) {
     } else if (l.startsWith("Used in: ") && key) {
       withUsedIn.add(key);
       if (l !== usedIn(key)) findings.push(`${at}: ${key}: "Used in" is stale; run with --write`);
+    } else if (l.startsWith("Own form: ")) {
+      if (!key) findings.push(`${at}: "Own form:" outside a feature section`);
+      else if (withOwnForm.has(key)) findings.push(`${at}: ${key}: duplicate "Own form:" paragraph`);
+      else withOwnForm.add(key);
+      citationsOf(l, at, new Set(), false);
+      for (const m of l.matchAll(/`([a-z0-9-]+\.ts)`/g)) {
+        if (!engineFiles.has(m[1])) findings.push(`${at}: ${m[1]}: file not in engines/ratchet/`);
+      }
     } else if (l.startsWith("- ") && key) {
       // the line's own source is the text before its first ": " outside a title in italics
       const bare = l.replace(/\*[^*]+\*/g, (t) => "*" + "x".repeat(t.length - 2) + "*");

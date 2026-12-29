@@ -15,15 +15,13 @@ import { BISHOP, FILE_A, KING, KNIGHT, PAWN, QUEEN, ROOK } from "../../core/cons
 import { bb, hash, side } from "../../core/position";
 import { KING_ATT, bishopAttacks } from "../../core/tables";
 import {
-  COMPLEXITY_ENDGAME,
   COMPLEXITY_FLANKS,
   COMPLEXITY_OFFSET,
   COMPLEXITY_PAWNS,
+  KBNK_WIN,
   KPK_KING,
   KPK_RANK,
   KPK_WIN,
-  MAT_EG,
-  MAT_MG,
   MOPUP_CLOSE,
   MOPUP_CORNER,
   MOPUP_EDGE,
@@ -38,17 +36,22 @@ import {
   TEMPO_EG,
   TEMPO_MG,
 } from "./params";
-import { DARK, FILE_H, distance, initGeometry, relRank } from "./geometry";
+import { DARK, FILE_H, distance, initGeometry, pawnAttacks, relRank } from "./geometry";
 import { initKpk, kpkWins } from "./kpk";
 import { FORWARD, initPawns, kingPawn, kingPawnScratch, passedAt } from "./pawns";
 import { initPieces, kingSafetyEg, kingSafetyMg, pieceTerms, pieceTermsScratch } from "./pieces";
-import { initPsq, recordPsqParts, scratchPsq } from "./psq";
-import { resolvePsq } from "./state";
+import { initPnp, pairBothValid, pnpCurrentVal, pnpEval, pnpRestoreJoint, pnpScratch } from "./pnp";
+import { initPpRel, ppRelCurrentVal, ppRelEval, ppRelRestoreVal, ppRelScratch } from "./pprel";
+import { initPsq, recordPsqParts, scratchMatEg, scratchMatMg, scratchPsq } from "./psq";
+import { matEg, matMg, resolvePsq } from "./state";
 import { S, egOf, mgOf } from "./score";
 import {
   B_BASE,
   B_DRAWN,
+  B_FORTRESS,
   B_FULL_PHASE,
+  B_KBNK,
+  B_KNNKP,
   B_KPK,
   B_MINORS_ONE_PAWN,
   B_MINOR_PAWN_DRAW,
@@ -75,11 +78,13 @@ import {
   X_EVAL,
 } from "./stats-slots";
 
-/** engine units per centipawn; the host reads centipawns */
-export const UNITS_PER_CP = 4;
+/** engine units per centipawn; 1 cp everywhere */
+export const UNITS_PER_CP = 1;
 
 /** phase weights by piece type, PeSTO (CPW "PeSTO's Evaluation Function"): N 1, B 1, R 2, Q 4, out of 24 */
 const PHASE_MAX = 24;
+
+// ---------------------------------------------------------------- setup and distance helpers
 
 /** fills the eval's tables from params.ts */
 export function initEval(): void {
@@ -88,6 +93,8 @@ export function initEval(): void {
   initPawns();
   initPieces();
   initPsq();
+  initPnp();
+  initPpRel();
 }
 
 /** the center Manhattan distance of a square, 0 to 6 */
@@ -117,7 +124,7 @@ export function initEval(): void {
  * Syzygy tables: no won position called a draw against a bare king.
  * Feature: Wrong_Color_Bishop_and_Rook_Pawn.
  */
-function wrongBishop(strong: i32, wKing: i32, bKing: i32): bool {
+export function wrongBishop(strong: i32, wKing: i32, bKing: i32): bool {
   const o = strong << 3;
   const x = o ^ 8;
   const pawns = bb[o | PAWN];
@@ -139,28 +146,26 @@ function wrongBishop(strong: i32, wKing: i32, bKing: i32): bool {
   return dl < distance(sKing, q) && dl < dp;
 }
 
+// ---------------------------------------------------------------- material and endgame scaling
+
 const KINGSIDE: u64 = 0xf0f0f0f0f0f0f0f0;
 const QUEENSIDE: u64 = ~KINGSIDE;
 
-/** a color's non-pawn material at the middlegame values, Stash 37 stack->material. Feature: Material. */
-@inline function material(c: i32): i32 {
-  const o = c << 3;
-  return (
-    MAT_MG[KNIGHT] * <i32>popcnt(bb[o | KNIGHT]) +
-    MAT_MG[BISHOP] * <i32>popcnt(bb[o | BISHOP]) +
-    MAT_MG[ROOK] * <i32>popcnt(bb[o | ROOK]) +
-    MAT_MG[QUEEN] * <i32>popcnt(bb[o | QUEEN])
-  );
-}
+/** canonical minor-piece threshold for pawnless draw classification (`pawnlessMat`) */
+const PAWNLESS_MINOR = 320;
 
-/** a color's non-pawn material at the endgame values. Feature: Material. */
-@inline function materialEg(c: i32): i32 {
+/**
+ * Canonical non-pawn material weights (N=300, B=320, R=500, Q=1000) for pawnless endgame classification,
+ * decoupling Syzygy draw boundaries (`KQvKBB`/`KQvKBN`/`KQvKNN` won, `KBBvKN` above minor, `KRvKN`/`KRNvKR`/
+ * `KQvKRN`/`KQvKRR` drawn) from fitted `MAT_EG` values. Feature: Draw_Evaluation.
+ */
+@inline function pawnlessMat(c: i32): i32 {
   const o = c << 3;
   return (
-    MAT_EG[KNIGHT] * <i32>popcnt(bb[o | KNIGHT]) +
-    MAT_EG[BISHOP] * <i32>popcnt(bb[o | BISHOP]) +
-    MAT_EG[ROOK] * <i32>popcnt(bb[o | ROOK]) +
-    MAT_EG[QUEEN] * <i32>popcnt(bb[o | QUEEN])
+    300 * <i32>popcnt(bb[o | KNIGHT]) +
+    320 * <i32>popcnt(bb[o | BISHOP]) +
+    500 * <i32>popcnt(bb[o | ROOK]) +
+    1000 * <i32>popcnt(bb[o | QUEEN])
   );
 }
 
@@ -175,52 +180,97 @@ const QUEENSIDE: u64 = ~KINGSIDE;
  * endgame half alone, with no floor.
  * Features: Draw_Evaluation, Wrong_Color_Bishop_and_Rook_Pawn, Tapered_Eval.
  */
-function cannotWin(eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
-  const strong = eg > 0 ? 0 : 1;
+function cannotWin(mg: i32, eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
+  // When complexity clamps eg to 0, only mg is scaled, so pick the side mg favors to stay color-symmetric.
+  const strong = eg > 0 || (eg == 0 && mg > 0) ? 0 : 1;
   const weak = strong ^ 1;
-  // no pawns, and at most a minor ahead. Stash 37 draws the line at its bishop's middlegame value, which its values
-  // make the greater minor; the line here is the greater of the two tuned minors, so a tune that puts the knight
-  // above the bishop cannot carry a lone knight past it. It is drawn at the endgame values: the tuned middlegame
-  // values put a queen, or two rooks, within a minor of two minors, endings the Syzygy tables call won, and at the
-  // endgame values those leave the line while a knight pair against a bishop, which the tables call drawn, enters it
+  // no pawns, and at most a minor ahead in canonical structural material (`pawnlessMat`, PAWNLESS_MINOR = 320).
+  // Fixed structural weights keep Syzygy-won queen-vs-two-minors (KQvKBB, KQvKBN, KQvKNN) and KRRvKBB outside this
+  // branch even when fitted MAT_EG puts Q - 2*B below B, while keeping KBBvKN above PAWNLESS_MINOR for its dedicated
+  // 64/256 branch below and keeping minor-up (KRNvKR, KRBvKR, KBNvKB, KNNvKB) and exchange-up (KRvKN, KRRvKRN,
+  // KQvKRN, KQBvKRR) pawnless endings inside it. When the stronger side holds a major-piece advantage (R + 3*Q > weak),
+  // Stash 37's graded scale collapses won pawnless endings to 2-6/256; those take Stockfish 11 material.cpp and
+  // Clockwork 641d9f5 apply_eg_scale's split of 16/256 (4/64) at wMat <= minor and 56/256 (14/64) above it (Laser 1.7
+  // PAWNLESS_SCALING uses 24/256 and 56/256). Applying that split to minor-up classes is the form not taken.
   // Feature: Draw_Evaluation.
   if (!bb[(strong << 3) | PAWN]) {
-    const minor = max(MAT_EG[KNIGHT], MAT_EG[BISHOP]);
-    const sMat = materialEg(strong);
-    const wMat = materialEg(weak);
-    if (sMat - wMat <= minor) {
-      if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, sMat <= minor ? B_NO_PAWNS_MINOR : B_NO_PAWNS_GRADED);
-      return sMat <= minor ? 0 : max(((sMat - wMat) * 8) / minor, 0);
+    const sMat = pawnlessMat(strong);
+    const wMat = pawnlessMat(weak);
+    if (sMat - wMat <= PAWNLESS_MINOR) {
+      if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, sMat <= PAWNLESS_MINOR ? B_NO_PAWNS_MINOR : B_NO_PAWNS_GRADED);
+      if (sMat <= PAWNLESS_MINOR) return 0;
+      if (sMat > wMat) {
+        const sO = strong << 3;
+        const wO = weak << 3;
+        const sMaj = <i32>popcnt(bb[sO | ROOK]) + 3 * <i32>popcnt(bb[sO | QUEEN]);
+        const wMaj = <i32>popcnt(bb[wO | ROOK]) + 3 * <i32>popcnt(bb[wO | QUEEN]);
+        if (sMaj > wMaj) return wMat <= PAWNLESS_MINOR ? 16 : 56;
+      }
+      return max(((sMat - wMat) * 8) / PAWNLESS_MINOR, 0);
+    }
+    // KBBvKN sits just above PAWNLESS_MINOR in pawnlessMat (2*320 - 300 = 340); quarter-scaling keeps the winning
+    // gradient while damping 50-move-rule draws. Stockfish 11 material.cpp and Stash 37 endgame.c leave KBBvKN
+    // unscaled (not taken: 65% of live-game KBBvKN positions are Syzygy draws). Feature: Draw_Evaluation.
+    if (
+      phase == 3 &&
+      !bb[(weak << 3) | PAWN] &&
+      popcnt(bb[(strong << 3) | BISHOP]) == 2 &&
+      bb[(weak << 3) | KNIGHT] != 0
+    ) {
+      if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_NO_PAWNS_GRADED);
+      return 64;
     }
   }
-  // its material is at most phase 2, which spares most positions the test
-  if (phase <= 2 && wrongBishop(strong, wKing, bKing)) {
-    if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_WRONG_BISHOP);
-    return 0;
+  // all remaining recognizers require phase <= 6, sparing middlegame positions five phase checks
+  if (phase <= 6) {
+    if (phase <= 2 && wrongBishop(strong, wKing, bKing)) {
+      if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_WRONG_BISHOP);
+      return 0;
+    }
+    if (phase == 0 && kpskDraw(strong, wKing, bKing)) {
+      if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_FORTRESS);
+      return 0;
+    }
+    if (phase == 2 && kbppkbDraw(strong, wKing, bKing)) {
+      if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_FORTRESS);
+      return 0;
+    }
+    if (phase == 3) {
+      const held = krpkbScale(strong, wKing, bKing);
+      if (held >= 0) {
+        if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_FORTRESS);
+        return held;
+      }
+    }
+    if (phase == 6 && kqkrpFortress(strong, wKing, bKing)) {
+      if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_FORTRESS);
+      return 0;
+    }
   }
   return -1;
 }
 
 /**
  * The endgame half's scale out of 256, for the side it favors, where `cannotWin` gives none: Stash 37
- * eval_scale_endgame's other cases, one-wing rook scaling (Stockfish 16836f39 and 67818ee9), single-queen scaling
- * (Stockfish c7194bd9 and 69d3be42), one-minor-one-pawn scaling (Lynx 1d3047b5), and general one-wing strong-pawn
- * damping (Weiss b65b91e). The other narrow endgame-specific functions of Stash 37 endgame.c are not taken.
- * Features: Draw_Evaluation, Bishops_of_Opposite_Colors.
+ * eval_scale_endgame's other cases, one-wing rook scaling (Stockfish 16836f39 and 67818ee9), single-queen whole-eval
+ * scaling (adapting Stockfish c7194bd9 and 69d3be42 to scale both halves with bit 9 set, since one-queen positions sit
+ * at phase >= 4 where unscaled middlegame scores leak through the taper; EG-only 148 + 12 * oppMinors and
+ * Ethereal 12.75's omission of single-queen scaling are not taken), one-minor-one-pawn scaling (Lynx 1d3047b5), and
+ * general one-wing strong-pawn damping (Weiss b65b91e). The other narrow endgame-specific functions of Stash 37
+ * endgame.c are not taken.
+ * Features: Draw_Evaluation, Bishops_of_Opposite_Colors, Tapered_Eval.
  */
-function endgameScale(eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
+function endgameScale(mg: i32, eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
   const strong = eg > 0 ? 0 : 1;
   const weak = strong ^ 1;
   const sPawns = bb[(strong << 3) | PAWN];
-  const bishop = MAT_MG[BISHOP];
   // opposite bishops
   const wb = bb[BISHOP];
   const bbish = bb[8 | BISHOP];
   if (wb && bbish && !(wb & (wb - 1)) && !(bbish & (bbish - 1)) && ((wb & DARK) != 0) != ((bbish & DARK) != 0)) {
-    if (isDefined(STATS)) {
-      statSet(X_EVAL + E_BRANCH, material(strong) + material(weak) > 2 * bishop ? B_OCB_PIECES : B_OCB);
-    }
-    return material(strong) + material(weak) > 2 * bishop
+    const more = (bb[KNIGHT] | bb[8 | KNIGHT] | bb[ROOK] | bb[8 | ROOK] | bb[QUEEN] | bb[8 | QUEEN]) != 0;
+    if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, more ? B_OCB_PIECES : B_OCB);
+    return more
       ? SCALE_OCB_PIECES + SCALE_OCB_PIECES_PER * <i32>popcnt(bb[strong << 3])
       : SCALE_OCB + SCALE_OCB_PASSED * <i32>popcnt(passedAt(strong));
   }
@@ -242,17 +292,33 @@ function endgameScale(eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
     const br = bb[8 | ROOK];
     if (wr && br && !(wr & (wr - 1)) && !(br & (br - 1))) {
       // a rook and a pawn against a rook, Stash 37 eval_krpkr (`rookPawnDraw`). Feature: Draw_Evaluation.
-      if (sPawnCount == 1 && !bb[(weak << 3) | PAWN]) {
+      const wPawns = bb[(weak << 3) | PAWN];
+      if (sPawnCount == 1 && !wPawns) {
         const held = rookPawnDraw(strong, wKing, bKing);
         if (held >= 0) {
           if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_ROOK_PAWN_DRAW);
           return held;
         }
       }
+      // KRPPvKRP without passers and active defending king (Stockfish 15 Endgame<KRPPKRP>), and doubled-pawn
+      // KRPPvKR with the defending king ahead of the pawns. Feature: Draw_Evaluation.
+      if (sPawnCount == 2) {
+        if (!wPawns) {
+          if (krppkrDoubled(strong, wKing, bKing)) {
+            if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_ROOK_PAWN_DRAW);
+            return 96;
+          }
+        } else if ((wPawns & (wPawns - 1)) == 0) {
+          const held = krppkrpScale(strong, wKing, bKing, passedAt(strong));
+          if (held >= 0) {
+            if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_ROOK_PAWN_DRAW);
+            return held;
+          }
+        }
+      }
       // one-wing rook endgame with small pawn lead and defending king near its pawns,
       // Stockfish 16836f39 and 67818ee9, Stash 37 eval_scale_endgame. Feature: Draw_Evaluation.
       if (oneWing) {
-        const wPawns = bb[(weak << 3) | PAWN];
         if (sPawnCount <= <i32>popcnt(wPawns) + 1 && (KING_ATT[weak == 0 ? wKing : bKing] & wPawns) != 0) {
           if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_ROOK_ONE_WING);
           return 130;
@@ -261,18 +327,24 @@ function endgameScale(eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
     }
   }
   let scale = min(SCALE_BASE + SCALE_PER_PAWN * sPawnCount, 256);
-  // single-queen endgame scaled by enemy minor count, Stockfish c7194bd9 and 69d3be42. Feature: Draw_Evaluation.
+  // single-queen whole-eval scaling by enemy minor count, adapting Stockfish c7194bd9 and 69d3be42.
+  // Bit 9 signals whole-eval scaling to `evalBody`; use mg tie-break when eg == 0 for color symmetry.
+  // Features: Draw_Evaluation, Tapered_Eval.
   const allQueens = bb[QUEEN] | bb[8 | QUEEN];
   if (allQueens && !(allQueens & (allQueens - 1))) {
+    const qStrong = eg > 0 || (eg == 0 && mg > 0) ? 0 : 1;
+    const qScale = min(SCALE_BASE + SCALE_PER_PAWN * <i32>popcnt(bb[(qStrong << 3) | PAWN]), 256);
     const oppMinors = bb[QUEEN] ? <i32>popcnt(bb[8 | KNIGHT] | bbish) : <i32>popcnt(bb[KNIGHT] | wb);
     if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, B_ONE_QUEEN);
-    return min(scale, 148 + 12 * oppMinors);
+    return min(qScale, 164 + 12 * oppMinors) | 512;
   }
   // strong pawns on one wing only, Weiss b65b91e ScaleFactor. Feature: Draw_Evaluation.
   if (oneWing) scale = max(scale - 24, 32);
   if (isDefined(STATS)) statSet(X_EVAL + E_BRANCH, oneWing ? B_ONE_WING : B_BASE);
   return scale;
 }
+
+// ---------------------------------------------------------------- specialized endgame recognizers
 
 /**
  * The scale out of 256 where `strong`'s minor and one pawn cannot beat a pawnless minor, or -1. Stockfish 11
@@ -284,7 +356,7 @@ function endgameScale(eg: i32, wKing: i32, bKing: i32, phase: i32): i32 {
  * other position, is the form not taken for these.
  * Feature: Draw_Evaluation.
  */
-function minorPawnDraw(strong: i32, wKing: i32, bKing: i32): i32 {
+@inline export function minorPawnDraw(strong: i32, wKing: i32, bKing: i32): i32 {
   const o = strong << 3;
   const pawn = <i32>ctz(bb[o | PAWN]);
   const king = strong == 0 ? bKing : wKing;
@@ -309,7 +381,7 @@ function minorPawnDraw(strong: i32, wKing: i32, bKing: i32): i32 {
  * Texel set's positions: the tables call nearly every position in the span drawn.
  * Feature: Draw_Evaluation.
  */
-function rookPawnDraw(strong: i32, wKing: i32, bKing: i32): i32 {
+@inline export function rookPawnDraw(strong: i32, wKing: i32, bKing: i32): i32 {
   const o = strong << 3;
   const pawn = <i32>ctz(bb[o | PAWN]);
   const king = strong == 0 ? bKing : wKing;
@@ -325,18 +397,215 @@ function rookPawnDraw(strong: i32, wKing: i32, bKing: i32): i32 {
   return SCALE_ROOK_SPAN;
 }
 
-/** the eval's bound, below the search's mate range by more than the correction history can add */
-const EVAL_MAX = 30000;
+/**
+ * Whether `strong` holds a drawn KPsK ending: two or more pawns confined to one rook file against a bare king ahead
+ * of them on that rook file or its neighbor (Stockfish 15 Endgame<KPsK>, CPW "Draw Evaluation"). Stash 37 scale_kpsk's
+ * bitbase probe of the frontmost pawn is not taken; exhaustive 4-man Syzygy gives zero false draws on this geometry.
+ * Feature: Draw_Evaluation.
+ */
+export function kpskDraw(strong: i32, wKing: i32, bKing: i32): bool {
+  const sO = strong << 3;
+  const sPawns = bb[sO | PAWN];
+  if (!sPawns || bb[(sO ^ 8) | PAWN] != 0) return false;
+  const allA = (sPawns & ~FILE_A) == 0;
+  const allH = (sPawns & ~FILE_H) == 0;
+  if (!allA && !allH) return false;
+  const wk = strong == 0 ? bKing : wKing;
+  const wkF = wk & 7;
+  if ((allA && wkF > 1) || (allH && wkF < 6)) return false;
+  const front = strong == 0 ? 63 - <i32>clz(sPawns) : <i32>ctz(sPawns);
+  return relRank(wk, strong) > relRank(front, strong);
+}
 
 /**
- * The endgame half's adjustment by how likely the stronger side is to convert,
- * Xiphos 0.6 eval's initiative and Ethereal 12.75 evaluateComplexity. It never changes
- * which side is ahead. Feature: Initiative.
+ * Whether `strong` holds a drawn KQvKR+P fortress: lone queen against rook and pawn(s) with the defending king on its
+ * back two ranks, the attacking king at least on the defender's fourth, and the rook on the third defended by a pawn
+ * adjacent to the defending king on files b to g (Stockfish 15 Endgame<KQKRPs>, CPW "Fortress"). Stockfish 15's
+ * inclusion of rook files a and h is not taken (exhaustive 5-man Syzygy shows 25.8% false draws on a/h vs 0 on b..g),
+ * and Stash 37 omits KQKRPs. Both halves scale to 0 in `cannotWin` so phase-6 middlegame score does not leak.
+ * Features: Fortress, Draw_Evaluation.
+ */
+export function kqkrpFortress(strong: i32, wKing: i32, bKing: i32): bool {
+  const sO = strong << 3;
+  const wO = sO ^ 8;
+  const sQueen = bb[sO | QUEEN];
+  const wRook = bb[wO | ROOK];
+  const wPawns = bb[wO | PAWN];
+  if (!sQueen || !wRook || !wPawns) return false;
+  if (bb[sO] != (sQueen | bb[sO | KING]) || bb[wO] != (wRook | wPawns | bb[wO | KING])) return false;
+  const weak = strong ^ 1;
+  const sKing = strong == 0 ? wKing : bKing;
+  const wk = strong == 0 ? bKing : wKing;
+  const wrSq = <i32>ctz(wRook);
+  if (relRank(wk, weak) > 1 || relRank(sKing, weak) < 3 || relRank(wrSq, weak) != 2) return false;
+  return (pawnAttacks(wRook, strong) & wPawns & ~(FILE_A | FILE_H) & KING_ATT[wk]) != 0;
+}
+
+/**
+ * Scale out of 256 for a KRPKB rook-pawn fifth- or sixth-rank fortress (Stockfish 15 Endgame<KRPKB>, CPW "Fortress"),
+ * or -1. Stash 37 endgame.c omits KRPKB, and scaling only the endgame half is not taken because phase-3 middlegame
+ * weight leaves draw errors above 150 cp. Features: Fortress, Draw_Evaluation.
+ */
+export function krpkbScale(strong: i32, wKing: i32, bKing: i32): i32 {
+  const sO = strong << 3;
+  const wO = sO ^ 8;
+  const sRook = bb[sO | ROOK];
+  const sPawns = bb[sO | PAWN];
+  const wBish = bb[wO | BISHOP];
+  if (!sRook || !wBish || !sPawns || (sPawns & (sPawns - 1)) != 0) return -1;
+  if (bb[sO] != (sRook | sPawns | bb[sO | KING]) || bb[wO] != (wBish | bb[wO | KING])) return -1;
+  if ((sPawns & (FILE_A | FILE_H)) == 0) return -1;
+  const spSq = <i32>ctz(sPawns);
+  const wbSq = <i32>ctz(wBish);
+  const pr = relRank(spSq, strong);
+  const push = strong == 0 ? 8 : -8;
+  const sKing = strong == 0 ? wKing : bKing;
+  const wk = strong == 0 ? bKing : wKing;
+  if (pr == 4 && ((DARK >> <u64>wbSq) & 1) == ((DARK >> <u64>spSq) & 1)) {
+    const d = distance(spSq + 3 * push, wk);
+    return d <= 2 && !(d == 0 && wk == sKing + 2 * push) ? 96 : 192;
+  }
+  if (
+    pr == 5 &&
+    distance(spSq + 2 * push, wk) <= 1 &&
+    abs((wbSq & 7) - (spSq & 7)) >= 2 &&
+    (bishopAttacks(wbSq, bb[0] | bb[8]) & (<u64>1 << <u64>(spSq + push))) != 0
+  ) {
+    return 32;
+  }
+  return -1;
+}
+
+/**
+ * Whether `strong` faces an exact opposite-colored-bishop KBPPvKB blockade (Stockfish 15 Endgame<KBPPKB>,
+ * CPW "Bishops of Opposite Colors"). Same-rank adjacent pawns check both orderings to preserve file-mirror symmetry;
+ * Stockfish 15's single lsb/msb ordering and Stash 37's flat OCB scale without blockade detection are not taken.
+ * Features: Fortress, Bishops_of_Opposite_Colors, Draw_Evaluation.
+ */
+export function kbppkbDraw(strong: i32, wKing: i32, bKing: i32): bool {
+  const sO = strong << 3;
+  const wO = sO ^ 8;
+  const sBish = bb[sO | BISHOP];
+  const wBish = bb[wO | BISHOP];
+  const sPawns = bb[sO | PAWN];
+  if (!sBish || !wBish || !sPawns || bb[wO | PAWN] != 0) return false;
+  if (bb[sO] != (sBish | sPawns | bb[sO | KING]) || bb[wO] != (wBish | bb[wO | KING])) return false;
+  if (((sBish & DARK) != 0) == ((wBish & DARK) != 0)) return false;
+  if (popcnt(sPawns) != 2) return false;
+  const wk = strong == 0 ? bKing : wKing;
+  if (((DARK >> <u64>wk) & 1) == ((sBish & DARK) != 0 ? 1 : 0)) return false;
+  const p1 = <i32>ctz(sPawns);
+  const p2 = 63 - <i32>clz(sPawns);
+  const df = abs((p1 & 7) - (p2 & 7));
+  if (df > 1) return false;
+  const r1 = relRank(p1, strong);
+  const r2 = relRank(p2, strong);
+  const push = strong == 0 ? 8 : -8;
+  if (df == 0) {
+    const front = r1 > r2 ? p1 : p2;
+    const b1 = front + push;
+    return (wk & 7) == (b1 & 7) && relRank(wk, strong) >= relRank(b1, strong);
+  }
+  const occ = bb[0] | bb[8];
+  const wbSq = <i32>ctz(wBish);
+  const wbAtt = bishopAttacks(wbSq, occ) | wBish;
+  const dr = abs(r1 - r2);
+  if (r1 != r2) {
+    const front = r1 > r2 ? p1 : p2;
+    const back = r1 > r2 ? p2 : p1;
+    const b1 = front + push;
+    const b2 = (front & ~7) | (back & 7);
+    if (wk == b1 && ((wbAtt & (<u64>1 << <u64>b2)) != 0 || dr >= 2)) return true;
+    return wk == b2 && (wbAtt & (<u64>1 << <u64>b1)) != 0;
+  }
+  // same rank: symmetric check so horizontal mirroring keeps identical output
+  if (wk == p1 + push && (wbAtt & (<u64>1 << <u64>p2)) != 0) return true;
+  return wk == p2 + push && (wbAtt & (<u64>1 << <u64>p1)) != 0;
+}
+
+/**
+ * Scale out of 256 for KRPPvKRP when `strong` has no passed pawns and the defending king stands ahead of and within
+ * one file of both strong pawns (Stockfish 15 Endgame<KRPPKRP>, CPW "Draw Evaluation"), or -1. Stash 37 relies only
+ * on one-wing rook scaling (not taken: misses split-file c/e pawns and unadjacent defending kings).
+ * Feature: Draw_Evaluation.
+ */
+export function krppkrpScale(strong: i32, wKing: i32, bKing: i32, strongPassed: u64): i32 {
+  if (strongPassed != 0) return -1;
+  const sPawns = bb[(strong << 3) | PAWN];
+  const p1 = <i32>ctz(sPawns);
+  const p2 = 63 - <i32>clz(sPawns);
+  const maxR = max(relRank(p1, strong), relRank(p2, strong));
+  const wk = strong == 0 ? bKing : wKing;
+  const wkF = wk & 7;
+  if (abs(wkF - (p1 & 7)) <= 1 && abs(wkF - (p2 & 7)) <= 1 && relRank(wk, strong) > maxR) {
+    return 28 * maxR;
+  }
+  return -1;
+}
+
+/**
+ * Whether a KRPPvKR ending has doubled same-file strong pawns with the defending king ahead of them within one file
+ * (CPW "Draw Evaluation"; scaled to 96/256). Scaling non-doubled one-wing KRPPvKR positions is not taken (6-man
+ * Syzygy calls 87% of those won); Stash 37 eval_scale_endgame leaves KRPPvKR unscaled. Feature: Draw_Evaluation.
+ */
+export function krppkrDoubled(strong: i32, wKing: i32, bKing: i32): bool {
+  const sPawns = bb[(strong << 3) | PAWN];
+  const p1 = <i32>ctz(sPawns);
+  const p2 = 63 - <i32>clz(sPawns);
+  if ((p1 & 7) != (p2 & 7)) return false;
+  const maxR = max(relRank(p1, strong), relRank(p2, strong));
+  const wk = strong == 0 ? bKing : wKing;
+  return abs((wk & 7) - (p1 & 7)) <= 1 && relRank(wk, strong) > maxR;
+}
+
+/**
+ * Specialized KNNvKP score in engine units for `strong` (Stockfish 15 Endgame<KNNKP>, Stash 37 eval_knnkp,
+ * CPW "Draw Evaluation"): rewards pushing the defending king to the edge and blockading the weak pawn before it
+ * crosses the Troitzky line. Leaving KNNvKP in generic tapered eval is not taken (87% of game positions are Syzygy
+ * draws yet generic eval scores them above 150 cp). Feature: Draw_Evaluation.
+ */
+export function knnkpScore(weak: i32, wKing: i32, bKing: i32, wpSq: i32): i32 {
+  const wk = weak == 0 ? wKing : bKing;
+  return 100 + 8 * centerDistance(wk) - 15 * relRank(wpSq, weak);
+}
+
+/** the side with exactly a bishop and a knight against a bare king, or -1, on a board with no pawn, rook or queen */
+export function kbnkStrong(): i32 {
+  if (bb[8] == bb[8 | KING] && popcnt(bb[BISHOP]) == 1 && popcnt(bb[KNIGHT]) == 1) return 0;
+  if (bb[0] == bb[KING] && popcnt(bb[8 | BISHOP]) == 1 && popcnt(bb[8 | KNIGHT]) == 1) return 1;
+  return -1;
+}
+
+/**
+ * The KBNK score in engine units for `strong`: the fixed KBNK_WIN base, king closeness, and the bishop's-color
+ * corner gradient alone (Stash 37 eval_kbnk; Stockfish 11 Endgame<KBNK> uses a 64-entry table, the form not taken).
+ * Center-distance (`MOPUP_EDGE`) is omitted because combining it with `cornerDistance` makes the wrong corner a local
+ * maximum above adjacent interior squares, stalling the W-maneuver. Nor is the mop-up added to the tapered eval: the
+ * piece-square and piece terms vary more over the bare king's squares and can favor the wrong corner.
+ * Features: KBNK_Endgame, Mop-up_Evaluation.
+ */
+export function kbnkScore(strong: i32, wKing: i32, bKing: i32): i32 {
+  const weak = strong == 0 ? bKing : wKing;
+  const dist = abs((wKing & 7) - (bKing & 7)) + abs((wKing >> 3) - (bKing >> 3));
+  const dark = (bb[(strong << 3) | BISHOP] & DARK) != 0;
+  return KBNK_WIN + MOPUP_CLOSE * (14 - dist) + MOPUP_CORNER * (7 - cornerDistance(weak, dark));
+}
+
+// ---------------------------------------------------------------- complexity and top-level eval
+
+/** the eval's bound in centipawns, far below the mate range */
+const EVAL_MAX = 15000;
+
+/**
+ * The endgame half's adjustment for piece-endgame conversion likelihood, adapting Xiphos 0.6 eval's initiative and
+ * Ethereal 12.75 evaluateComplexity. It never changes which side is ahead. Pure pawn endgames (`phase == 0`) bypass
+ * this adjustment altogether; the additive pure-pawn offset inside the negative-offset clamp of Xiphos 0.6 and
+ * Ethereal 12.75 evaluateComplexity is not taken, as it over-clamps one-wing pawn endgames and inflates two-wing
+ * pawn endgames. Feature: Initiative.
  */
 function complexity(eg: i32, pawns: u64): i32 {
   const flanks = pawns & KINGSIDE && pawns & QUEENSIDE ? COMPLEXITY_FLANKS : 0;
-  const pure = !(bb[0] ^ bb[KING] ^ bb[PAWN]) && !(bb[8] ^ bb[8 | KING] ^ bb[8 | PAWN]) ? COMPLEXITY_ENDGAME : 0;
-  const c = COMPLEXITY_PAWNS * <i32>popcnt(pawns) + flanks + pure + COMPLEXITY_OFFSET;
+  const c = COMPLEXITY_PAWNS * <i32>popcnt(pawns) + flanks + COMPLEXITY_OFFSET;
   const v = max(c, -abs(eg));
   return eg > 0 ? v : eg < 0 ? -v : 0;
 }
@@ -348,9 +617,8 @@ function complexity(eg: i32, pawns: u64): i32 {
  * psq-tables.ts. Without pawns, rooks or queens, at most one minor each, or two knights
  * against at most one minor, is a draw (CPW "Draw Evaluation"). Against a bare king, the stronger side is paid for
  * driving it to the edge and bringing its own king close (KXK mop-up, CPW "Mop-up
- * Evaluation"). With a bishop and a knight it is also paid for a corner of the bishop's color, where the mate is
- * (`cornerDistance`); Stockfish 11 Endgame<KBNK>'s 64-entry table is the form not taken. It is paid nothing when its
- * bishops and rook pawns cannot win (`wrongBishop`).
+ * Evaluation"). It is paid nothing when its bishops and rook pawns cannot win (`wrongBishop`). A bishop and a knight
+ * against a bare king have a score of their own (`kbnkScore`).
  * Features: Draw_Evaluation, Mop-up_Evaluation, KBNK_Endgame, Wrong_Color_Bishop_and_Rook_Pawn, Tapered_Eval, Tempo.
  */
 export function evalWith(cached: bool): i32 {
@@ -381,6 +649,23 @@ function evalScratch(): i32 {
       // already holds those endings near a draw
       if (wMinors == 2 && popcnt(bb[KNIGHT]) == 2 && bMinors <= 1) return 0;
       if (bMinors == 2 && popcnt(bb[8 | KNIGHT]) == 2 && wMinors <= 1) return 0;
+      const strong = kbnkStrong();
+      if (strong >= 0) {
+        const sc = kbnkScore(strong, <i32>ctz(bb[KING]), <i32>ctz(bb[8 | KING]));
+        if (isDefined(STATS)) {
+          statSet(X_EVAL + E_MG, 0);
+          statSet(X_EVAL + E_EG, 0);
+          statSet(X_EVAL + E_SCALE, 0);
+          statSet(X_EVAL + E_PHASE, 0);
+          statSet(X_EVAL + E_BRANCH, B_KBNK);
+          statSet(X_EVAL + E_MOP, strong == 0 ? sc : -sc);
+          for (let i = 0; i < E_SUB_COUNT * 4; i++) statSet(X_EVAL + E_SUB_BASE + i, 0);
+          statSet(X_EVAL + E_TEMPO_MG, 0);
+          statSet(X_EVAL + E_TEMPO_EG, 0);
+          statSet(X_EVAL + E_COMPLEXITY_EG, 0);
+        }
+        return side == strong ? sc : -sc;
+      }
     } else if (!minors && !(pawns & (pawns - 1))) {
       // exact 24 KB KPK bitbase (kpk.ts): drawn KPK returns 0, won KPK returns a known-win progress score
       // (Stockfish 15 Endgame<KPK> and Stash 37 eval_kpk). Feature: KPK.
@@ -391,7 +676,7 @@ function evalScratch(): i32 {
       if (!kpkWins(strong, wKing, bKing, psq, side)) return 0;
       const stop = strong == 0 ? psq + 8 : psq - 8;
       const sKing = strong == 0 ? wKing : bKing;
-      const won = KPK_WIN + MAT_EG[PAWN] + relRank(psq, strong) * KPK_RANK + (7 - distance(sKing, stop)) * KPK_KING;
+      const won = KPK_WIN + relRank(psq, strong) * KPK_RANK + (7 - distance(sKing, stop)) * KPK_KING;
       if (isDefined(STATS)) {
         statSet(X_EVAL + E_MG, 0);
         statSet(X_EVAL + E_EG, 0);
@@ -405,6 +690,34 @@ function evalScratch(): i32 {
         statSet(X_EVAL + E_COMPLEXITY_EG, 0);
       }
       return side == strong ? won : -won;
+    } else if (
+      !(pawns & (pawns - 1)) &&
+      popcnt(minors) == 2 &&
+      !bb[BISHOP] &&
+      !bb[8 | BISHOP]
+    ) {
+      // KNNvKP (two knights against a lone pawn): Stockfish 15 Endgame<KNNKP> and Stash 37 eval_knnkp.
+      // Feature: Draw_Evaluation.
+      const wKnights = <i32>popcnt(bb[KNIGHT]);
+      const strong = wKnights == 2 && bb[8 | PAWN] != 0 ? 0 : wKnights == 0 && bb[PAWN] != 0 ? 1 : -1;
+      if (strong >= 0) {
+        const wKing = <i32>ctz(bb[KING]);
+        const bKing = <i32>ctz(bb[8 | KING]);
+        const sc = knnkpScore(strong ^ 1, wKing, bKing, <i32>ctz(pawns));
+        if (isDefined(STATS)) {
+          statSet(X_EVAL + E_MG, 0);
+          statSet(X_EVAL + E_EG, 0);
+          statSet(X_EVAL + E_SCALE, 0);
+          statSet(X_EVAL + E_PHASE, 0);
+          statSet(X_EVAL + E_BRANCH, B_KNNKP);
+          statSet(X_EVAL + E_MOP, strong == 0 ? sc : -sc);
+          for (let i = 0; i < E_SUB_COUNT * 4; i++) statSet(X_EVAL + E_SUB_BASE + i, 0);
+          statSet(X_EVAL + E_TEMPO_MG, 0);
+          statSet(X_EVAL + E_TEMPO_EG, 0);
+          statSet(X_EVAL + E_COMPLEXITY_EG, 0);
+        }
+        return side == strong ? sc : -sc;
+      }
     }
   }
 
@@ -414,9 +727,11 @@ function evalScratch(): i32 {
   const bKing = <i32>ctz(bb[8 | KING]);
   const psq = cached ? resolvePsq(wKing, bKing) : scratchPsq();
   const kp = cached ? kingPawn(wKing, bKing) : kingPawnScratch(wKing, bKing);
-  const pt = cached ? pieceTerms(wKing, bKing, pawns, phase) : pieceTermsScratch(wKing, bKing, pawns, phase);
-  const s = psq + kp + pt + (side == 0 ? S(TEMPO_MG, TEMPO_EG) : -S(TEMPO_MG, TEMPO_EG));
-  let v = mgOf(s) + kingSafetyMg;
+  const pnp = cached ? pnpEval(pawns) : pnpScratch(pawns);
+  const ppRel = cached ? ppRelEval(minors | rooks | queens) : ppRelScratch();
+  const pt = cached ? pieceTerms(wKing, bKing, pawns) : pieceTermsScratch(wKing, bKing, pawns);
+  const s = psq + kp + pnp + ppRel + pt + (side == 0 ? S(TEMPO_MG, TEMPO_EG) : -S(TEMPO_MG, TEMPO_EG));
+  let v = (cached ? matMg : scratchMatMg()) + mgOf(s) + kingSafetyMg;
   if (isDefined(STATS)) {
     statSet(X_EVAL + E_MG, v);
     statSet(X_EVAL + E_EG, 0);
@@ -431,15 +746,21 @@ function evalScratch(): i32 {
   }
   // at the full phase the endgame half weighs nothing
   if (phase < PHASE_MAX) {
-    let eg = egOf(s) + kingSafetyEg;
-    eg += complexity(eg, pawns);
-    let scale = cannotWin(eg, wKing, bKing, phase);
-    const whole = scale >= 0;
-    if (!whole) scale = endgameScale(eg, wKing, bKing, phase);
+    const egRaw = (cached ? matEg : scratchMatEg()) + egOf(s) + kingSafetyEg;
+    let eg = phase > 0 ? egRaw + complexity(egRaw, pawns) : egRaw;
+    let scale = cannotWin(v, eg, wKing, bKing, phase);
+    let whole = scale >= 0;
+    if (!whole) {
+      scale = endgameScale(v, eg, wKing, bKing, phase);
+      if (scale >= 512) {
+        whole = true;
+        scale &= 511;
+      }
+    }
     if (isDefined(STATS)) {
       statSet(X_EVAL + E_EG, eg);
       statSet(X_EVAL + E_SCALE, scale);
-      statSet(X_EVAL + E_COMPLEXITY_EG, eg - (egOf(s) + kingSafetyEg));
+      statSet(X_EVAL + E_COMPLEXITY_EG, eg - egRaw);
     }
     const egScaled = eg * scale;
     eg = (egScaled + ((egScaled >> 31) & 255)) >> 8;
@@ -459,11 +780,7 @@ function evalScratch(): i32 {
     const strongPieces = bb[o] & ~bb[o | PAWN] & ~bb[o | KING];
     if (strongPieces && !wrongBishop(o >> 3, wKing, bKing)) {
       const dist = abs((wKing & 7) - (bKing & 7)) + abs((wKing >> 3) - (bKing >> 3));
-      let mop = MOPUP_EDGE * centerDistance(weak) + MOPUP_CLOSE * (14 - dist);
-      const bishops = bb[o | BISHOP];
-      if (!pawns && popcnt(strongPieces) == 2 && popcnt(bishops) == 1 && bb[o | KNIGHT] != 0) {
-        mop += MOPUP_CORNER * (7 - cornerDistance(weak, (bishops & DARK) != 0));
-      }
+      const mop = MOPUP_EDGE * centerDistance(weak) + MOPUP_CLOSE * (14 - dist);
       v += wAlone ? -mop : mop;
       if (isDefined(STATS)) statSet(X_EVAL + E_MOP, wAlone ? -mop : mop);
     }
@@ -473,15 +790,18 @@ function evalScratch(): i32 {
   return side == 0 ? v : -v;
 }
 
+// ---------------------------------------------------------------- evaluation cache
+
 /**
- * By low bits of the position's hash: its high 48 bits and its eval in the low
- * 16, Ethereal 12.75 EvalEntry; 0 when empty. Feature: Evaluation_Hash_Table.
+ * By low bits of the position's hash: word 0 holds its high 47 bits, bit 16 as pnp-accumulator validity, and its
+ * eval in the low 16 (0 when empty, Ethereal 12.75 EvalEntry); word 1 co-stores the packed pnp accumulator so hits
+ * keep the lazy stack warm. Feature: Evaluation_Hash_Table.
  */
 const EVAL_CACHE_SIZE = 1 << 14;
-const evalCache = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * EVAL_CACHE_SIZE));
+const evalCache = changetype<StaticArray<u64>>(memory.data(sizeof<u64>() * EVAL_CACHE_SIZE * 2, 64));
 
 export function clearEvalCache(): void {
-  for (let i = 0; i < EVAL_CACHE_SIZE; i++) evalCache[i] = 0;
+  for (let i = 0; i < EVAL_CACHE_SIZE; i++) evalCache[i << 1] = 0;
 }
 
 /**
@@ -489,11 +809,20 @@ export function clearEvalCache(): void {
  * getCachedEvaluation and storeCachedEvaluation. Feature: Evaluation_Hash_Table.
  */
 export function evalCached(): i32 {
-  const i = <i32>hash & (EVAL_CACHE_SIZE - 1);
-  const entry = evalCache[i];
-  if ((entry ^ hash) >> 16 == 0 && entry != 0) return <i32><i16>entry;
+  const slot = (<i32>hash & (EVAL_CACHE_SIZE - 1)) << 1;
+  const entry = evalCache[slot];
+  if ((entry ^ hash) >> 17 == 0 && entry != 0) {
+    if (entry & 0x10000) {
+      const packed = evalCache[slot + 1];
+      pnpRestoreJoint(<i32>packed);
+      ppRelRestoreVal(<i32>(packed >> 32));
+    }
+    return <i32><i16>entry;
+  }
   const v = evalFast();
-  evalCache[i] = (hash & ~<u64>0xffff) | <u64><u16>v;
+  const valid = pairBothValid();
+  evalCache[slot] = (hash & ~<u64>0x1ffff) | (valid ? <u64>0x10000 : 0) | <u64><u16>v;
+  evalCache[slot + 1] = valid ? <u64>pnpCurrentVal() | (<u64>ppRelCurrentVal() << 32) : 0;
   return v;
 }
 

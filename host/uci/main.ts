@@ -15,10 +15,14 @@
  * eval of the current position for the side to move, as the host reports it.
  *
  * TimeRecord is offered only by a build that keeps a record of its time use, the Ratchet engine. When it is on, each
- * search prints `info string pgncomment tm rule= el= soft= hard= score= node= veto=`: the rule that ended the search,
- * the clock's milliseconds it took, the two limits, the soft limit's score and node factors, and the iterations the
- * veto carried past the soft limit (engines/ratchet/time.ts timeTrace). fastchess's `-pgnout match_line=` copies the
- * line into the move's comment.
+ * search prints `info string pgncomment tm rule= el= soft= hard= score= node= veto= bs= cap=`: the rule that ended the
+ * search, the clock's milliseconds it took, the two limits, the soft limit's score and node factors, the veto count,
+ * the raw best-move node share, and the startClock cap hit (engines/ratchet/time.ts timeTrace). fastchess's `-pgnout
+ * match_line=` copies the line into the move's comment.
+ *
+ * SearchRecord is offered only by a host build that exports searchTrace. When it is on, each search prints one
+ * `info string pgncomment sr ...` line with host-side iteration metrics (ebf, cut, hf, bmc, bmd, sj, sd, pvl) and
+ * zero-hot-path end-of-search engine scalars (se, co, qm, qs, cm, cs, alo, ahi, top2).
  *
  * --nodestime N times the engine in nodes, N per millisecond of its own clock
  * (worker.ts). It is for test matches, so it is a launcher argument, not a UCI
@@ -43,6 +47,10 @@ let markReady: () => void;
 let idName = "RatchetHCE";
 /** whether the worker's build keeps a record of its time use, which it says before it is ready */
 let timeRecord = false;
+/** whether the worker's build supports UCI SoftNodes, which it says before it is ready */
+let softNodes = false;
+/** whether the worker's build exports end-of-search telemetry, which it says before it is ready */
+let searchRecord = false;
 const ready = new Promise<void>((r) => (markReady = r));
 /** the table's MB until a setoption sets it, as the WASI build's (engines/ratchet/wasi.ts hashMb) */
 const HASH_MB = 128;
@@ -51,6 +59,8 @@ worker.on("message", (line: string) => {
   if (line === "ready") markReady();
   else if (line.startsWith("name ")) idName = line.slice(5);
   else if (line === "timerecord") timeRecord = true;
+  else if (line === "softnodes") softNodes = true;
+  else if (line === "searchrecord") searchRecord = true;
   else process.stdout.write(line + "\n");
 });
 worker.on("error", (e: Error) => {
@@ -82,6 +92,21 @@ function parsePosition(tokens: string[]): WorkerCommand {
   return { cmd: "position", fen, moves };
 }
 
+const GO_KEYWORDS = new Set([
+  "wtime",
+  "btime",
+  "winc",
+  "binc",
+  "movestogo",
+  "movetime",
+  "depth",
+  "nodes",
+  "infinite",
+  "ponder",
+  "mate",
+  "searchmoves",
+]);
+
 function parseGo(tokens: string[]): GoLimits {
   const l: GoLimits = {};
   for (let i = 0; i < tokens.length; i++) {
@@ -102,6 +127,12 @@ function parseGo(tokens: string[]): GoLimits {
       case "infinite":
         l.infinite = true;
         break;
+      case "searchmoves": {
+        const moves: string[] = [];
+        while (i + 1 < tokens.length && !GO_KEYWORDS.has(tokens[i + 1])) moves.push(tokens[++i]);
+        l.searchmoves = moves;
+        break;
+      }
     }
   }
   return l;
@@ -125,7 +156,10 @@ for await (const raw of rl) {
       out("id author the Ratchet contributors");
       out(`option name Hash type spin default ${HASH_MB} min 1 max 1024`);
       out("option name Threads type spin default 1 min 1 max 1");
+      out("option name MultiPV type spin default 1 min 1 max 256");
       if (timeRecord) out("option name TimeRecord type check default false");
+      if (softNodes) out("option name SoftNodes type check default false");
+      if (searchRecord) out("option name SearchRecord type check default false");
       for (const t of tunables) out(`option name ${t.name} type spin default ${t.value} min ${t.min} max ${t.max}`);
       out("uciok");
       break;
@@ -148,7 +182,10 @@ for await (const raw of rl) {
       if (value === undefined) break;
       const num = Number(value);
       if (name === "hash" && !Number.isNaN(num)) send({ cmd: "hash", mb: num });
+      if (name === "multipv" && !Number.isNaN(num)) send({ cmd: "multipv", n: num });
       if (name === "timerecord" && timeRecord) send({ cmd: "timerecord", on: value === "true" });
+      if (name === "softnodes" && softNodes) send({ cmd: "softnodes", on: value === "true" });
+      if (name === "searchrecord" && searchRecord) send({ cmd: "searchrecord", on: value === "true" });
       const t = tunables.find((x) => x.name.toLowerCase() === name);
       if (t && !Number.isNaN(num)) send({ cmd: "tune", id: t.id, value: num });
       break;
@@ -160,9 +197,13 @@ for await (const raw of rl) {
       Atomics.store(stop, 0, 0);
       send({ cmd: "go", limits: parseGo(tokens.slice(1)) });
       break;
-    case "eval":
-      send({ cmd: "eval" });
+    case "eval": {
+      const rest = tokens.slice(1);
+      const hasSub = rest.some((t) => t === "detail" || t === "json" || t === "quiet");
+      if (!hasSub) send({ cmd: "eval" });
+      else send({ cmd: "eval", json: rest.includes("json"), quiet: rest.includes("quiet"), detail: true });
       break;
+    }
     case "stop":
       Atomics.store(stop, 0, 1);
       Atomics.notify(stop, 0);

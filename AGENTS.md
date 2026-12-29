@@ -14,7 +14,7 @@ where, ask the user.
 
 The rows for **Ratchet engine**, **core** and **node signature** quote ratchet's `AGENTS.md`.
 The rows for **feature** and **implementation** quote ratchet-historical's.
-The rows for **`SPEED`**, **speed read**, **conversion suite**, **player**, **tree** and **tuning build** quote ratchet-bench's.
+The rows for **`SPEED`**, **speed read**, **tablebase suite**, **player**, **tree** and **tuning build** quote ratchet-bench's.
 The row for **WASI build** quotes uci-over-wasi's.
 
 | term | meaning | not |
@@ -27,22 +27,23 @@ The row for **WASI build** quotes uci-over-wasi's.
 | **implementation** | one engine's version of a feature: what it scores or decides, and under which conditions | shape |
 | **`SPEED`** | a candidate's search speed over a base's, which scales its node budget in a match | speed ratio |
 | **speed read** | `tools/speed-read.ts`: each candidate's `SPEED` over one base, each runtime read on one host that the read holds alone; in a scaled job's setup, the base's own rate at a game's load on each host (`tools/host-checks.ts`) | `SPEED` read |
-| **conversion suite** | `tools/mate-suite.ts`: KQK and KRK starts to mate | mate test |
+| **tablebase suite** | `tools/tb-suite.ts`: random starts of 6 men or fewer, which the engine must convert or hold against a player that plays from the 3-6 piece Syzygy tables. Its trivial cells, the basic mates and KPK, must keep every start | endgame suite, TB suite |
 | **player** | one name that a tree's `PLAYER` lists, as a match plays it: by ref, `[<ref>:][<name>][@<level>]`, or by tree, `tree:<tree>[:<name>][@<level>]` | external player |
 | **tree** | one built commit in the code export, which the runners mount | snapshot |
 | **tuning build** | a build that takes its tuned values as UCI options, published as a tree with `tunables.json` | |
 
 ## Layout
 
-- `core/`: the board, in AssemblyScript: bitboards, magic sliders, legal move generation, Zobrist hashing and perft. It also holds the WASI build's UCI front end (`uci.ts`, `wasi.ts`), the calls an engine makes to its host (`host.ts`), and the stats build's counters and log (`stat.ts`).
+- `core/`: the board, in AssemblyScript: bitboards, magic sliders, legal move generation, Zobrist hashing and perft. It also holds the WASI build's UCI front end (`uci.ts`, `wasi.ts`) and host calls (`host.ts`). The stats build's counters and log are in `stat.ts`.
 - `engines/ratchet/`: the Ratchet engine. Its `README.md` holds the invariants that span its files. `SOURCES.md` maps its citations to their public sources, and `FEATURES.md` lists its features' dated implementations.
 - `host/`: the TypeScript host: the wasm wrapper, FEN, and the UCI front end for a tuning build (`host/uci/`). `host/wasi/native.c` is the WASI build's native host.
 - `vendor/uci-over-wasi/`: a copy of uci-over-wasi's host, which runs a WASI build under Bun or Node and in a browser Worker. Its `README.md` names the commit. Fix the host in uci-over-wasi, never in the copy.
 - `bin/`: `ratchet`, the UCI launcher, and `engine`, the tree's launcher.
 - `test/`: the gates: perft, incremental state, the eval mirror, the window gate, and the node signatures of the WASI build and the stats build. `test/boards/` holds the boards the perft gate checks the core against.
-- `bench/`: the perft, search and eval benchmarks, the read runner (`read.ts`) and its readers (`log.ts`, `counts.ts`), the multi-ref counter bleed check (`compare.ts`), the SPSA step-size probe (`c-probe.ts`), and the oracle probe (`oracle.ts`).
-- `tools/`: the build, the tree's build, the packages, the Texel tuner and its reads of the eval by bucket (`tools/texel/`), the fit of the king-bucketed piece-square tables (`tools/psqt/`), the citation check and the PGN reader. Each tool's header comment states its options.
+- `bench/`: the perft, search and eval benchmarks, `read.ts`, its readers (`log.ts`, `counts.ts`, `ledger.ts`), and `ladder.ts`. It also holds `compare.ts`, `c-probe.ts`, and `oracle.ts`.
+- `tools/`: the build, tree build, packages, joint eval fitters and probes (`tools/psqt/`), and texel tools (`tools/texel/`). It also holds the citation check and PGN reader. Each tool's header comment states its options.
 - `results/`: the tables the tools write.
+- `docs/`: public reference documentation (`uci-eval.md`).
 
 ```sh
 bun install
@@ -71,7 +72,8 @@ bun tools/package.ts          # dist/: the .wasm, the browser Worker, native bui
 - **Read a feature's Chess Programming Wiki page and two other engines before choosing its implementation.** Its comment names the implementation it rejected.
 - **Take ideas only from an engine that has no license.** Take no constant and no table from it.
 - **Its version is a constant that `id name` reports.** Bumping the minor or patch version is the developer's call. A rated version gets the tag `v<version>`, at the commit that was rated.
-- **Pass this repo's gates (`bun run test`) and the conversion suite.** A search change passes the window gate (`test/window.ts`).
+- **Pass this repo's gates (`bun run test`).** A search change passes the window gate (`test/window.ts`).
+- **Run the tablebase suite's trivial cells before a version is rated.** Run them also on a change to mop-up, mate scores, the table's mate bounds or the 50-move rule. The command is `CELLS=trivial bun <BENCH>/tools/tb-suite.ts HEAD:ratchet-hce`. An SPRT resigns won games early, so it does not see a fault there.
 - **A speed change is one meant only to make the search faster, and it keeps the node signature.** Equal node counts alone do not make one, since the signature's positions miss some changes. A speed read alone admits it, when every round on Bun and on Node reads above 1. A split between the runtimes goes to the user.
 - **A change that alters the node signature has no one `SPEED`.** Its ratio depends on the tables' state and on the positions. The admission chain reads a start value through the launcher at `SPEED_DEPTH`. The match then sets every host's `SPEED` uniformly from its reference hosts' games, in steps.
 - **Any other change is admitted by SPRT against its parent.** Start with cheap tests, and go longer or deeper only when a result needs it.
@@ -80,22 +82,26 @@ bun tools/package.ts          # dist/: the .wasm, the browser Worker, native bui
 
 ## Tuning
 
+- **Choose the tuning method by parameter class.** Large sparse tables and active linear `params.ts` terms refit jointly via `tools/psqt/terms-fit.ts --joint-tables`. Search constants and `TEMPO_*` use small single-clock LTC SPSA (`MODE=scaled`). Keep `SAFETY_*_MG` and `COMPLEXITY_*` out of search SPSA and out of offline WDL fits. High-touch endgame scalers use `tools/texel/scale-opt.ts` and 1D `ROBIN=on` curve races. Rare endgame scalers and fortresses use Syzygy audits and `KIND=fixup` `[-20, 0]` SPRTs.
+- **Jointly refit linear eval terms with the large tables,** using `tools/psqt/terms-fit.ts --joint-tables`, pinned `K` (`tools/texel/maps/ratchet.json`), and per-source `--score-k`. Fold `KB_PSQ` piece-class means into `MAT_*` during joint refits. Hold `TEMPO_*`, `SCALE_*`, `COMPLEXITY_*`, and `SAFETY_*` fixed. Read the eval's metadata again after any eval change.
+- **Piggyback joint linear refits onto structural table changes.** Run standalone pure refits only for a new dataset generation, measured offline drift, or pre-release polish.
+- **Run offline eval checks before any eval play race.** Run `tools/psqt/eval-screen.ts` for phase scale, 2-ply cliffs, and null-shrinkage control. Run `tools/psqt/search-probe.ts` over a `HEAD` probe set to check `rfp_veto` and `E_SUB_*` cancellation.
 - **A game tune plays a real clock scaled per host,** `MODE=scaled` of the testing platform's `tools/spsa.ts`. A node clock hides a value that makes a node slower.
-- **A tune's proof is its SPRT against main,** on the node clock.
-- **A game tune runs two-clock Empirical Bayes on `MODE=scaled`,** at 8+0.08 HASH 16 and 40+0.4 HASH 64. Its proof plays on the node clock at 60+0.6 HASH 128.
+- **A search tune runs single-clock `MODE=scaled` SPSA at LTC or VLTC** (`40+0.4 HASH 64` or `60+0.6 HASH 128`). Keep the map to 15 to 30 vetted knobs, calibrated first with a fixed-theta `spsa-forensics.ts` probe. Its proof plays on the node clock at `60+0.6 HASH 128`.
+- **Time-management (`TM_*`) tunes require scaled real-clock proofs,** never node-clock proofs. Keep them out of node-clock-proved search tunes.
+- **Evaluate long SPSA checkpoints on hours versus Elo before queuing.** Feature and table work takes priority whenever it delivers more Elo per cluster-hour. Re-evaluate checkpoints before major releases or during worker-idle phases.
 - **A tune keeps one set of values and grows it.** A value leaves the set when a test of that value fails.
 - **Test a new form alone against main first.** Once it is admitted, its values join the next tune's set.
 - **A form that failed alone may go inside a tune of the whole set,** one form per tune. The tune's proof judges it.
 - **Remove a form's avoidable code cost before its test.**
 - **Size a tune by its total games.** A value's resolution follows the total, whatever the count of values.
-- **Write tuned values into the engine itself,** as a commit.
-- **Fit the king-bucketed piece-square tables with `tools/psqt/`,** from labeled positions and this tree's eval. Read the eval's metadata again after any eval change.
 - **A fit's loss ranks fits, and its proof is the SPRT against main,** as for a tune.
+- **Write tuned values into the engine itself,** as a commit. Record tunes internally in `<artifacts>/notes/hce-tunes-ledger.md`, not in `results/`.
 - **Agree a tune's map, its game count and its clock with the user before it starts.**
 
 ## Testing a change
 
-- **The testing platform is ratchet-bench.** Its queue plays the matches, the conversion suite and the rating runs.
+- **The testing platform is ratchet-bench.** Its queue plays the matches, the tablebase suite and the rating runs.
 - **This repo builds its own tree.** `tools/tree.sh` builds a ref's files, and `bin/engine` is the tree's launcher. Change how the engine is built or started in those two files, not in ratchet-bench.
 - **Start a match tool from this repo's worktree.** The platform then builds a player by ref, such as `HEAD:ratchet-hce` or `worktree:ratchet-hce`.
 - **`BENCH` in the gitignored `tools/local.env` names the testing platform's checkout.** The admission chain is `SPEED_DEPTH=16 bun <BENCH>/tools/admit.ts <parent-ref> [candidate-ref]`. It defaults to a two-stage `[0, 5]` nElo SPRT on Wald bounds alone (6+0.06 HASH 16, then 24+0.24 HASH 32).
